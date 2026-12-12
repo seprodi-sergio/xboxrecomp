@@ -7,6 +7,7 @@
  */
 #include "haptics_synth.h"
 #include "haptics_sound.h"
+#include "ds5_triggers.h"
 #include "dualsense_report.h"
 
 #include <math.h>
@@ -457,6 +458,120 @@ static void test_sound(void)
     CHECK(body_db < -150.0 && op == 0.0, "the statistics did not start over");
 }
 
+/* ── the adaptive triggers (ds5_triggers.h) ── */
+
+static xbox_ds5_trigger_in trig_in(float engine)
+{
+    xbox_ds5_trigger_in in;
+
+    memset(&in, 0, sizeof in);
+    in.engine = engine;
+    in.engine_db = -20.0f;
+    in.strength = 1.0;
+    return in;
+}
+
+static int is_off(const uint8_t e[11])
+{
+    for (int i = 1; i < 11; i++)
+        if (e[i])
+            return 0;
+    return e[0] == 0x05;
+}
+
+static void test_triggers(void)
+{
+    xbox_ds5_trigger_in in = trig_in(0.2f);
+    xbox_ds5_triggers t, lo, hi, prev;
+    uint8_t pl[DS5_TRIG_PAYLOAD];
+
+    /* Off: muted, the setting at 0, the engine not heard. */
+    in.muted = 1;
+    xbox_Ds5TriggersPlan(&in, NULL, &t);
+    CHECK(is_off(t.right) && is_off(t.left), "muted: not off");
+    in = trig_in(0.2f);
+    in.strength = 0.0;
+    xbox_Ds5TriggersPlan(&in, NULL, &t);
+    CHECK(is_off(t.right) && is_off(t.left), "strength 0: not off");
+    in = trig_in(0.2f);
+    in.engine_db = -80.0f;
+    xbox_Ds5TriggersPlan(&in, NULL, &t);
+    CHECK(is_off(t.right) && is_off(t.left), "silent engine: not off");
+
+    /* Resistance from the top, stiffer with the engine, in steps; the brake
+     * firmer than the throttle. */
+    in = trig_in(0.2f);
+    xbox_Ds5TriggersPlan(&in, NULL, &lo);
+    in = trig_in(1.0f);
+    xbox_Ds5TriggersPlan(&in, NULL, &hi);
+    CHECK(lo.right[0] == 0x01 && lo.right[1] == 0 && hi.right[0] == 0x01, "R2 is not a resistance");
+    CHECK(lo.right[2] < hi.right[2] && lo.right[2] > 0, "R2 %d idle, %d flat out", lo.right[2], hi.right[2]);
+    CHECK(hi.right[2] == (DS5_TRIG_R2_BASE + DS5_TRIG_R2_SPAN) / DS5_TRIG_STEP * DS5_TRIG_STEP,
+          "R2 flat out %d", hi.right[2]);
+    CHECK(lo.right[2] % DS5_TRIG_STEP == 0 && lo.left[2] % DS5_TRIG_STEP == 0, "not in steps");
+    CHECK(lo.left[0] == 0x01 && lo.left[2] > lo.right[2] && hi.left[2] >= hi.right[2] - DS5_TRIG_STEP,
+          "L2 %d/%d against R2 %d/%d", lo.left[2], hi.left[2], lo.right[2], hi.right[2]);
+    /* The strength scales them: twice, and clamped to a byte. */
+    in = trig_in(1.0f);
+    in.strength = 2.0;
+    xbox_Ds5TriggersPlan(&in, NULL, &t);
+    CHECK(t.right[2] == 240 && t.left[2] == 240, "strength 2: R2 %d L2 %d", t.right[2], t.left[2]);
+    in.strength = 0.5;
+    xbox_Ds5TriggersPlan(&in, NULL, &t);
+    CHECK(t.right[2] == 64, "strength 0.5: R2 %d", t.right[2]);
+
+    /* The boost: R2 buzzes at DS5_TRIG_BOOST_HZ, L2 stays a resistance;
+     * between _OFF and _ON a buzz goes on and none starts. */
+    in = trig_in(0.8f);
+    in.boost = 0.9f;
+    xbox_Ds5TriggersPlan(&in, NULL, &prev);
+    CHECK(prev.right[0] == 0x06 && prev.right[1] == DS5_TRIG_BOOST_HZ && prev.right[2] > 0
+          && prev.left[0] == 0x01, "boost: R2 %02x %d, L2 %02x", prev.right[0], prev.right[1], prev.left[0]);
+    in.boost = 0.3f;
+    xbox_Ds5TriggersPlan(&in, &prev, &t);
+    CHECK(t.right[0] == 0x06, "the boost's buzz ended above its _OFF");
+    xbox_Ds5TriggersPlan(&in, NULL, &t);
+    CHECK(t.right[0] == 0x01, "a buzz started under its _ON");
+    in.boost = 0.1f;
+    xbox_Ds5TriggersPlan(&in, &prev, &t);
+    CHECK(t.right[0] == 0x01, "the boost's buzz went on under its _OFF");
+
+    /* Skids: L2 judders only while it is pressed. */
+    in = trig_in(0.8f);
+    in.skid = 0.9f;
+    xbox_Ds5TriggersPlan(&in, NULL, &t);
+    CHECK(t.left[0] == 0x01, "L2 judders with the brake up");
+    in.brake = 0.8f;
+    xbox_Ds5TriggersPlan(&in, NULL, &t);
+    CHECK(t.left[0] == 0x06 && t.left[1] == DS5_TRIG_SKID_HZ && t.right[0] == 0x01,
+          "braking in a skid: L2 %02x %d", t.left[0], t.left[1]);
+
+    /* An impact: both knock, alike. */
+    in = trig_in(0.8f);
+    in.impact = 0.9f;
+    in.boost = 0.9f;
+    xbox_Ds5TriggersPlan(&in, NULL, &t);
+    CHECK(t.right[0] == 0x06 && t.right[1] == DS5_TRIG_IMPACT_HZ && !memcmp(t.right, t.left, 11),
+          "impact: R2 %02x %d", t.right[0], t.right[1]);
+
+    /* The payload: SDL's DS5EffectsState_t with only the two triggers'
+     * bits and blocks. */
+    in = trig_in(0.5f);
+    in.boost = 0.9f;
+    xbox_Ds5TriggersPlan(&in, NULL, &t);
+    xbox_Ds5TriggersPayload(&t, pl);
+    CHECK(pl[0] == 0x0C && pl[1] == 0, "enable bits %02x %02x", pl[0], pl[1]);
+    CHECK(!memcmp(&pl[10], t.right, 11) && !memcmp(&pl[21], t.left, 11), "the blocks are misplaced");
+    {
+        int zero = 1;
+        for (int i = 2; i < 10; i++) zero &= pl[i] == 0;
+        for (int i = 32; i < DS5_TRIG_PAYLOAD; i++) zero &= pl[i] == 0;
+        CHECK(zero, "the payload sets more than the triggers");
+    }
+    xbox_Ds5TriggersOff(&t);
+    CHECK(is_off(t.right) && is_off(t.left), "Off is not off");
+}
+
 int main(void)
 {
     test_silence();
@@ -468,6 +583,7 @@ int main(void)
     test_tune();
     test_report();
     test_sound();
+    test_triggers();
     printf("input_haptics: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

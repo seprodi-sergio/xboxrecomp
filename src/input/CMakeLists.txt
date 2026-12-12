@@ -6,6 +6,7 @@
 #   haptics_synth.c the two motor levels as two voice-coil waveforms (pure)
 #   haptics_sound.c the game's sound (platform/haptic_feed.h) as the coils
 #                   play it (pure)
+#   ds5_triggers.c  a DualSense's adaptive triggers from the game's sound (pure)
 #   dualsense_report.c the DualSense's Bluetooth haptics report (pure)
 #   dualsense.c     a DualSense's HD haptics: the report stream (Bluetooth),
 #                   its sound card (USB); SDL hosts
@@ -33,7 +34,7 @@ if(WIN32 AND NOT XBOXRECOMP_WIN_VULKAN)
 else()
     find_package(SDL2 REQUIRED)
     target_sources(xbox_input PRIVATE keyboard_sdl.c touch_pad_sdl.c
-                   dualsense.c dualsense_report.c haptics_sound.c)
+                   dualsense.c dualsense_report.c haptics_sound.c ds5_triggers.c)
     if(ANDROID)
         # The title's rumble on the device's own vibrator (JNI).
         target_sources(xbox_input PRIVATE android_vibration.c)

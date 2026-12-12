@@ -12,6 +12,7 @@ Maps the Xbox controller API to Windows XInput. The original Xbox used `XInputGe
 | `rumble_curve.h`, `rumble_curve.c` | A title's motor speed to a host motor's level: peak, gate, strength, release. Pure |
 | `haptics_synth.h`, `haptics_synth.c` | The two motor levels as two voice-coil waveforms, for a DualSense's HD haptics. Pure |
 | `haptics_sound.h`, `haptics_sound.c` | The game's own sound (`src/platform/haptic_feed.h`) as the coils play it: body and texture. Pure |
+| `ds5_triggers.h`, `ds5_triggers.c` | A DualSense's adaptive triggers from what the game sounds like: the plan and SDL's effect payload. Pure |
 | `dualsense_report.h`, `dualsense_report.c` | The DualSense's Bluetooth haptics report (0x32): layout, samples, CRC. Pure |
 | `dualsense.h`, `dualsense.c` | A DualSense's HD haptics: the report stream over Bluetooth, its sound card over USB (SDL hosts) |
 | `input_core.c` | The public API: connection cache, probe backoff, keyboard merge, shutdown |
@@ -482,8 +483,8 @@ mostly crashes); its sound says all of them.
   (`apu_haptic_set_buses`, `src/apu/apu_haptic.h`): how much of a bus is
   "body" (the sound's low end as it is: the engine's firing, a crash's
   thud) and how much "texture" (its loudness as a rough buzz: a squeal, the
-  boost's rush). A bus with nothing (music, speech, films, menus) is never
-  felt.
+  boost's rush), and which bus is which role for the triggers below. A bus
+  with nothing (music, speech, films, menus) is never felt.
 - The APU's frame thread (`apu_vp.c`) gives each voice it mixes to
   `apu_haptic_voice` with its bus (the mixer's classifier, which runs for
   this with the mixer off too; the sound itself is mixed as before), only
@@ -505,8 +506,8 @@ reads the feed in step whenever the game makes any sound and sends reports
 only while a block has something to play (the 300 ms idle stop as before);
 over USB the sound card's callback does the same at 48 kHz.
 `RECOMP_TRACE=input_diag` prints once a second the body's level, the
-texture's, the loudest sample added and the feed's silent frames and
-restarts.
+texture's, the loudest sample added, the roles' levels and the feed's
+silent frames and restarts.
 
 Tried on the same machine and pad on 2026-12-12: the stream ran through
 races with the engine, the road and crashes in it (`input_diag`: the body
@@ -514,12 +515,44 @@ around -35 dBFS, the loudest sample added about 0.5), no silent frames.
 Not tried: USB, 5.1 output (the sides come from the speaker each send lands
 on), a title other than Burnout 3.
 
+#### Adaptive triggers
+
+`input.triggers` (the overlay's "Adaptive triggers (DualSense)", not on
+Android; `RECOMP_INPUT_TRIGGERS`, 0..2, 0.5 by default, what felt right on a
+pad; 0 is off) sets a DualSense's trigger effects from the same sound, at
+that strength, through
+`SDL_GameControllerSendEffect` (SDL 2.0.16 or later; SDL2's effect state:
+`ds5_triggers.h` builds only its trigger blocks and their two enable bits),
+independent of HD haptics:
+
+Forces and amplitudes at 100% (the default, 50%, halves them):
+
+| Trigger | Normally | And |
+|---|---|---|
+| R2 (accelerate) | resistance from the top, 30 at idle to 140 with the engine as loud as it has been this race | a 40 Hz buzz while the boost sounds |
+| L2 (brake) | firmer: 80 to 160 | a 25 Hz judder while it is pressed (a quarter or more) and the tyres skid |
+| both | | a 12 Hz knock on a hard impact |
+
+The roles come from the feed: the APU measures each role's loudness as heard
+(RMS over 50 ms) against the loudest it has been lately (falling over 20 s,
+never under -36 dBFS), so "flat out" is this car's engine at full in this
+race, whatever the mix. A buzz or a judder starts at its role's level 0.35
+(boost) or 0.45 (skid) and ends under 0.25 or 0.30. The window's thread
+plans at most every 50 ms and sends a plan only when it changed (forces in
+steps of 16). Both triggers are let go while the engine is not heard (menus,
+the pause), while rumble is muted, when the setting goes to 0, and at the
+end of the run (SDL leaves a pad's triggers as they are when it closes it).
+
+Tried on the same machine and pad on 2026-12-12: 50% is the strength that
+felt right there, hence the default. Not tried: USB, a DualSense Edge.
+
 `tests/input_haptics` checks the waveforms, the report (the CRCs against
-zlib's) and the game's sound on the coils; `tests/input_haptics_stream` the
-Bluetooth stream with its reports caught (rate, layout, counters, the stop, a
-level nobody renews, the close, a pad that takes nothing, the game's sound
-with no rumble); `tests/apu_haptic` the APU's part and the feed (sides,
-gains, a reader's start, gaps and restarts).
+zlib's), the game's sound on the coils and the triggers' plan and payload;
+`tests/input_haptics_stream` the Bluetooth stream with its reports caught
+(rate, layout, counters, the stop, a level nobody renews, the close, a pad
+that takes nothing, the game's sound with no rumble); `tests/apu_haptic` the
+APU's part and the feed (sides, gains, roles, a reader's start, gaps and
+restarts).
 
 ## Touch controls (Android)
 

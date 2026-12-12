@@ -89,6 +89,8 @@ const xbox_input_backend xbox_input_host_backend = {
 #include <SDL.h>
 #include "pad_glyphs.h"
 #include "dualsense.h"
+#include "ds5_triggers.h"
+#include "haptic_feed.h"
 #include <pthread.h>
 #include <stdio.h>
 #include <time.h>
@@ -174,6 +176,12 @@ static struct {
      * there instead of to SDL. Set and cleared on the window's thread, under
      * g_pads_lock; read by set_state under it. */
     xbox_ds5 *hap;
+    /* Its adaptive triggers (ds5_triggers.h): set (an effect of ours is on
+     * them, to be taken off at the end), the plan last sent, given up on (SDL
+     * took no effect). The window's thread; the end of the run under
+     * g_pads_lock. */
+    int trig, trig_failed;
+    xbox_ds5_triggers trig_last;
 } g_open[PAD_OPEN_MAX];
 
 static void pad_describe(SDL_GameController *c, char *out, size_t n)
@@ -294,13 +302,133 @@ static void pad_haptics_stop(int k)
     xbox_Ds5Close(h);
 }
 
+/* ── A DualSense's adaptive triggers (ds5_triggers.h) ──
+ *
+ * input.triggers above 0: every DualSense open gets, at most every
+ * DS5_TRIG_PERIOD_MS, the plan for what the game sounds like now (the feed's
+ * roles, haptic_feed.h, wanted while the setting is on), sent when it
+ * changed. At 0, a pad whose triggers we set gets them off once; the end of
+ * the run does the same (SDL leaves a pad's triggers as they were when it
+ * closes it). Nothing on Android (no pad has them there) or with an SDL
+ * before 2.0.16 (no effects). */
+#if !defined(__ANDROID__) && SDL_VERSION_ATLEAST(2, 0, 16)
+#define XBOX_DS5_TRIGGERS 1
+static int g_trig_want;                 /* this backend holds a want on the feed */
+
+/* Window thread (and the end of the run, under g_pads_lock): t on slot k's
+ * triggers. 1 when SDL took it. */
+static int pad_triggers_send(int k, const xbox_ds5_triggers *t)
+{
+    uint8_t payload[DS5_TRIG_PAYLOAD];
+
+    xbox_Ds5TriggersPayload(t, payload);
+    return SDL_GameControllerSendEffect(g_open[k].c, payload, (int)sizeof payload) == 0;
+}
+
+static void pad_triggers_tick(void)
+{
+    static Uint32 last;
+    const double strength = xbox_InputTriggers();
+    Uint32 now = SDL_GetTicks();
+    xbox_ds5_trigger_in in;
+    float lv[HAPTIC_ROLES], db[HAPTIC_ROLES];
+    int want = 0;
+
+    /* The feed only while a DualSense that takes effects is open. */
+    for (int k = 0; k < PAD_OPEN_MAX && strength > 0.0 && !want; k++)
+        want = g_open[k].c && !g_open[k].trig_failed
+               && SDL_GameControllerGetType(g_open[k].c) == SDL_CONTROLLER_TYPE_PS5;
+    if (want != g_trig_want) {
+        haptic_feed_want(want ? 1 : -1);
+        g_trig_want = want;
+    }
+    if (now - last < DS5_TRIG_PERIOD_MS)
+        return;
+    last = now;
+    haptic_feed_roles(lv, db);
+    memset(&in, 0, sizeof in);
+    in.engine = lv[HAPTIC_ROLE_ENGINE];
+    in.boost = lv[HAPTIC_ROLE_BOOST];
+    in.skid = lv[HAPTIC_ROLE_SKID];
+    in.impact = lv[HAPTIC_ROLE_IMPACT];
+    in.engine_db = db[HAPTIC_ROLE_ENGINE];
+    in.muted = xbox_InputRumbleMuted();
+    in.strength = strength;
+    for (int k = 0; k < PAD_OPEN_MAX; k++) {
+        SDL_GameController *c = g_open[k].c;
+        xbox_ds5_triggers t;
+        int ok;
+
+        if (!c || g_open[k].trig_failed || SDL_GameControllerGetType(c) != SDL_CONTROLLER_TYPE_PS5)
+            continue;
+        if (want) {
+            in.brake = (float)SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_TRIGGERLEFT) / 32767.0f;
+            xbox_Ds5TriggersPlan(&in, g_open[k].trig ? &g_open[k].trig_last : NULL, &t);
+        } else if (g_open[k].trig) {
+            xbox_Ds5TriggersOff(&t);
+        } else {
+            continue;
+        }
+        if (g_open[k].trig && !memcmp(&t, &g_open[k].trig_last, sizeof t)) {
+            if (!want)
+                g_open[k].trig = 0;
+            continue;
+        }
+        pthread_mutex_lock(&g_pads_lock);
+        if (g_pads_closed) {            /* the end of the run took them off */
+            pthread_mutex_unlock(&g_pads_lock);
+            return;
+        }
+        ok = pad_triggers_send(k, &t);
+        pthread_mutex_unlock(&g_pads_lock);
+        if (!ok) {
+            char d[160];
+            pad_describe(c, d, sizeof d);
+            XR_NOTICE("[INPUT] controller %s: no adaptive triggers (%s)\n", d, SDL_GetError());
+            g_open[k].trig_failed = 1;
+            g_open[k].trig = 0;
+            continue;
+        }
+        if (!g_open[k].trig && want) {
+            char d[160];
+            pad_describe(c, d, sizeof d);
+            XR_NOTICE("[INPUT] controller %s: adaptive triggers on\n", d);
+        }
+        g_open[k].trig_last = t;
+        g_open[k].trig = want;
+    }
+}
+
+/* The end of the run, under g_pads_lock: our effects off every pad that has
+ * one (the stop goes out with the rumble's, sdl_shutdown). */
+static void pad_triggers_end(void)
+{
+    xbox_ds5_triggers off;
+
+    xbox_Ds5TriggersOff(&off);
+    for (int k = 0; k < PAD_OPEN_MAX; k++) {
+        if (g_open[k].c && g_open[k].trig)
+            pad_triggers_send(k, &off);
+        g_open[k].trig = 0;
+    }
+    if (g_trig_want) {
+        haptic_feed_want(-1);
+        g_trig_want = 0;
+    }
+}
+#endif
+
 /* Window thread, once a turn of its loop (fb_present_sdl.c): input.haptics
- * changed, so every open controller starts or stops its haptics. */
+ * changed, so every open controller starts or stops its haptics; a
+ * DualSense's adaptive triggers follow the game. */
 void xbox_InputPadTick(void)
 {
     static unsigned gen;
     unsigned g = xbox_InputHapticsGeneration();
 
+#if defined(XBOX_DS5_TRIGGERS)
+    pad_triggers_tick();
+#endif
     if (g == gen)
         return;
     gen = g;
@@ -339,6 +467,7 @@ static void pad_open_index(int i)
     if (g_open[free_k].c) {
         g_open[free_k].id = id;
         g_open[free_k].port = -1;
+        g_open[free_k].trig = g_open[free_k].trig_failed = 0;
     }
     pthread_mutex_unlock(&g_pads_lock);
     if (!g_open[free_k].c)
@@ -429,6 +558,7 @@ void xbox_InputPadEvent(const SDL_Event *ev)
             if (g_open[k].port >= 0)
                 g_pads[g_open[k].port] = NULL;
             SDL_GameControllerClose(g_open[k].c);
+            g_open[k].trig = g_open[k].trig_failed = 0;
             pthread_mutex_unlock(&g_pads_lock);
             if (g_open[k].port >= 0)
                 fprintf(stderr, "[INPUT] controller on port %d removed; the port is free\n",
@@ -652,6 +782,10 @@ static void sdl_shutdown(void)
 
     pthread_mutex_lock(&g_pads_lock);
     g_pads_closed = 1;
+#if defined(XBOX_DS5_TRIGGERS)
+    if (SDL_WasInit(SDL_INIT_GAMECONTROLLER))
+        pad_triggers_end();
+#endif
     for (int k = 0; k < PAD_OPEN_MAX; k++) {
         /* HD haptics first: a level that plays falls silent and the stream
          * ends before the pads are let go. Under the lock: none starts after

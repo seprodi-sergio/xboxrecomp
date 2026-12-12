@@ -64,8 +64,8 @@ void xbox_InputSetRumbleStrength(double strength);
 void xbox_InputSetRumblePeak(double peak);
 void xbox_InputSetRumbleGate(unsigned off, unsigned on);
 /* 1 while rumble is held silent: the overlay or a dialog is open, the window
- * is in the background, the run is ending. A DualSense's haptics
- * (dualsense.h) fall silent with it. Any thread. */
+ * is in the background, the run is ending. A DualSense's haptics and
+ * triggers (dualsense.h, ds5_triggers.h) fall silent with it. Any thread. */
 int  xbox_InputRumbleMuted(void);
 
 /* The window is not in front (or the app is in the background): the motors

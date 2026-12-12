@@ -508,6 +508,7 @@ static constexpr Meta k_meta[XS_COUNT] = {
     /* XS_GRAPHICS_SOFTBODY */  { XS_GRAPHICS_SOFTBODY, "Soft-body damage", "Cars crumple, tear and bend where they are hit, with the game's own sparks and debris where metal rips, instead of only losing panels. Drawn only: handling and the race are unchanged. Costs CPU in big pile-ups.", 1, FMT_PLAIN, NULL, 0 },
     /* XS_INPUT_HAPTICS */      { XS_INPUT_HAPTICS, "HD haptics (DualSense)", "A PS5 controller plays the rumble on its two haptic motors as a waveform: deep for the heavy motor, a fine buzz for the light one, a thump on a crash. Off leaves the controller's own imitation of rumble. Bluetooth or USB; other controllers rumble as before. Rumble strength applies either way.", 1, FMT_PLAIN, NULL, 0 },
     /* XS_INPUT_HAPTICS_SOUND */ { XS_INPUT_HAPTICS_SOUND, "Game sounds on the haptics", "With HD haptics, the controller also plays what the game sounds like: the engine as you accelerate, the tyres when you brake or slide, the boost, impacts. Never the music or speech. 0% leaves the rumble alone.", 0.25, FMT_PERCENT, NULL, 0 },
+    /* XS_INPUT_TRIGGERS */     { XS_INPUT_TRIGGERS, "Adaptive triggers (DualSense)", "R2 gets stiffer as the engine works harder and buzzes while you boost; L2 is firm and judders when you brake hard and the tyres skid; both knock on a crash. Follows the game's sound, on Bluetooth or USB. 0% leaves the triggers free.", 0.25, FMT_PERCENT, NULL, 0 },
 #if defined(__ANDROID__)
     /* XS_INPUT_VIBRATION */    { XS_INPUT_VIBRATION, "Vibration", "Where rumble goes. Auto uses this device's vibrator while its built-in controls are in use. External controllers don't rumble on Android; This device vibrates anyway.", 1, FMT_PLAIN, n_vibration, 0 },
     /* XS_INPUT_TOUCH */        { XS_INPUT_TOUCH, "Touch controls", "On-screen controls. In a race: steer with the left thumb anywhere on the left half, GAS, BRAKE and BOOST on the right (BOOST keeps accelerating). In menus: a d-pad and A B X Y. Pause and this menu are at the top, left of centre. Auto hides them while a controller is used and shows them again when you touch the screen.", 1, FMT_PLAIN, n_touch, 0 },
@@ -1670,6 +1671,7 @@ static int page_rows(int page, Row *r)
         SET(XS_INPUT_HAPTICS);
         if (xbox_SettingValue(XS_INPUT_HAPTICS) != 0.0)
             SUB(XS_INPUT_HAPTICS_SOUND);
+        SET(XS_INPUT_TRIGGERS);
 #endif
         SET(XS_INPUT_DEADZONE); SET(XS_INPUT_TRIGGER_DEADZONE);
 #if defined(__ANDROID__)

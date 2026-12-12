@@ -4,7 +4,7 @@ set(CMAKE_C_STANDARD 11)
 # apu_haptic - the game's sound into a pad's haptics (src/apu/apu_haptic.c:
 # which voices, which side, the title's gains, nothing while unwanted) and
 # the feed the pads read it from (src/platform/haptic_feed.c: the ring, a
-# reader's start, its gaps and restarts). Pure; compiled
+# reader's start, its gaps and restarts, the roles' levels). Pure; compiled
 # in rather than the runtime built:
 #   cmake -S tests/apu_haptic -B build-apu-haptic && cmake --build build-apu-haptic
 #   ctest --test-dir build-apu-haptic

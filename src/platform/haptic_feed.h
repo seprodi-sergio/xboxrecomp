@@ -60,6 +60,35 @@ typedef struct haptic_feed_reader {
  * Returns n, or 0 for a silent block. */
 int  haptic_feed_read(haptic_feed_reader *r, float (*out)[HAPTIC_FEED_CH], int n);
 
+/* ── roles: what a racing title's sounds say, for a pad's triggers ──
+ *
+ * A title's port gives some buses a role (apu_haptic_set_buses): the
+ * player's engine, the boost, the tyres skidding, an impact. The writer
+ * measures each role's loudness as heard (its voices with the title's own
+ * gains, RMS over HAPTIC_ROLE_MS) and keeps, beside it, the loudest the
+ * role has been lately (falling back over HAPTIC_ROLE_PEAK_S, never under
+ * HAPTIC_ROLE_FLOOR_DB): a role's level is the one over the other, 0..1, so
+ * "the engine at full" is the engine as loud as it has been in this race,
+ * whatever the title's mix makes of it. */
+enum {
+    HAPTIC_ROLE_NONE = 0,
+    HAPTIC_ROLE_ENGINE,                 /* the player's engine (and exhaust) */
+    HAPTIC_ROLE_BOOST,                  /* the boost */
+    HAPTIC_ROLE_SKID,                   /* tyres on the road: skids, braking */
+    HAPTIC_ROLE_IMPACT,                 /* impacts, crashes */
+    HAPTIC_ROLES
+};
+#define HAPTIC_ROLE_MS       50.0
+#define HAPTIC_ROLE_PEAK_S   20.0
+#define HAPTIC_ROLE_FLOOR_DB (-36.0)
+
+/* The writer, once a frame: each role's sum of squares over the frame's
+ * samples (left and right as heard), and the frame's length. */
+void haptic_feed_roles_frame(const double sumsq[HAPTIC_ROLES], int frames);
+/* Readers: each role's level (0..1, as above) and its loudness (dBFS RMS,
+ * -200 for silence). Either may be NULL. */
+void haptic_feed_roles(float level[HAPTIC_ROLES], float db[HAPTIC_ROLES]);
+
 /* The writer's state back to silence (tests; a title that stops its sound). */
 void haptic_feed_reset(void);
 

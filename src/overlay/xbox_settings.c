@@ -236,6 +236,9 @@ static xs_setting s_set[XS_COUNT] = {
     /* With them, the game's sound on the coils (the engine, the tyres, the
      * boost, impacts: haptics_sound.h), 100% unless set. Live. */
     [XS_INPUT_HAPTICS_SOUND] = SETTING_STEP("input.haptics_sound", XS_FLOAT, 0, RENV_INPUT_HAPTICS_SOUND, 0, 2, 1, 0.25),
+    /* A DualSense's adaptive triggers (ds5_triggers.h): 50% unless set (what
+     * felt right on a pad; 0 is off). Live: the window's thread sends them. */
+    [XS_INPUT_TRIGGERS]     = SETTING_STEP("input.triggers", XS_FLOAT, 0, RENV_INPUT_TRIGGERS, 0, 2, 0.5, 0.25),
     [XS_GAME_RACE_CLOCK]    = SETTING("game.race_clock", XS_BOOL, 0, RENV_GAME_RACE_CLOCK, NULL, NULL, 0, 0, 0),
     /* With a music folder set: the title starts on the custom soundtrack the
      * player last chose in its EA GAMES TRAX screen (the port does it;
@@ -623,6 +626,9 @@ static void apply(xs_id id)
         break;
     case XS_INPUT_HAPTICS_SOUND:
         xbox_InputSetHapticsSound(v);
+        break;
+    case XS_INPUT_TRIGGERS:
+        xbox_InputSetTriggers(v);
         break;
 #if defined(__ANDROID__)
     case XS_INPUT_TOUCH:
@@ -1108,6 +1114,7 @@ void xbox_SettingsFinish(void)
     xbox_InputSetFirstPadPort((int)s_set[XS_INPUT_FIRST_PAD].value);
     xbox_InputSetHaptics(s_set[XS_INPUT_HAPTICS].value != 0.0);
     xbox_InputSetHapticsSound(s_set[XS_INPUT_HAPTICS_SOUND].value);
+    xbox_InputSetTriggers(s_set[XS_INPUT_TRIGGERS].value);
     xbox_InputSetGlyphMode((int)s_set[XS_INPUT_GLYPHS].value);
 #if defined(__ANDROID__)
     apply_touch();

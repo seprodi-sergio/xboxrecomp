@@ -85,6 +85,64 @@ static void test_feed(void)
     CHECK(n == 100 && r[0][0] == 5000.0f && rd.resync == 2, "after a reset: %d from %g", n, r[0][0]);
 }
 
+/* f frames of APU_BUS_FRAME with each role's RMS as given. */
+static void roles_run(const double rms[HAPTIC_ROLES], int frames)
+{
+    double sumsq[HAPTIC_ROLES];
+
+    for (int r = 0; r < HAPTIC_ROLES; r++)
+        sumsq[r] = rms[r] * rms[r] * 2.0 * APU_BUS_FRAME;     /* left and right */
+    for (int f = 0; f < frames; f++)
+        haptic_feed_roles_frame(sumsq, APU_BUS_FRAME);
+}
+
+static void test_roles(void)
+{
+    double rms[HAPTIC_ROLES] = { 0 };
+    float lv[HAPTIC_ROLES], db[HAPTIC_ROLES];
+    const int second = HAPTIC_FEED_RATE / APU_BUS_FRAME;
+
+    haptic_feed_reset();
+    haptic_feed_roles(lv, db);
+    CHECK(lv[HAPTIC_ROLE_ENGINE] == 0.0f && db[HAPTIC_ROLE_ENGINE] == -200.0f, "not silent at the start");
+    /* An engine at 0.2 RMS: as loud as it has been, so 1; its dB. */
+    rms[HAPTIC_ROLE_ENGINE] = 0.2;
+    roles_run(rms, second);
+    haptic_feed_roles(lv, db);
+    CHECK(fabsf(lv[HAPTIC_ROLE_ENGINE] - 1.0f) < 0.01f && fabsf(db[HAPTIC_ROLE_ENGINE] - 20.0f * log10f(0.2f)) < 0.1f,
+          "engine %.3f, %.2f dB", lv[HAPTIC_ROLE_ENGINE], db[HAPTIC_ROLE_ENGINE]);
+    CHECK(lv[HAPTIC_ROLE_BOOST] == 0.0f, "the boost moved with the engine");
+    /* Half as loud: half (the peak falls over HAPTIC_ROLE_PEAK_S, slowly). */
+    rms[HAPTIC_ROLE_ENGINE] = 0.1;
+    roles_run(rms, second / 2);
+    haptic_feed_roles(lv, db);
+    CHECK(lv[HAPTIC_ROLE_ENGINE] > 0.48f && lv[HAPTIC_ROLE_ENGINE] < 0.53f, "half: %.3f", lv[HAPTIC_ROLE_ENGINE]);
+    /* The loudness follows over HAPTIC_ROLE_MS, not in one frame; a sound
+     * louder than it has been is at 1 at once (its own peak). */
+    rms[HAPTIC_ROLE_BOOST] = 0.3;
+    roles_run(rms, 1);
+    haptic_feed_roles(lv, db);
+    CHECK(db[HAPTIC_ROLE_BOOST] < 20.0f * log10f(0.3f) - 6.0f && lv[HAPTIC_ROLE_BOOST] > 0.99f,
+          "boost after a frame: %.2f dB, %.3f", db[HAPTIC_ROLE_BOOST], lv[HAPTIC_ROLE_BOOST]);
+    roles_run(rms, second / 4);
+    haptic_feed_roles(lv, db);
+    CHECK(fabsf(db[HAPTIC_ROLE_BOOST] - 20.0f * log10f(0.3f)) < 0.1f, "boost after 250 ms: %.2f dB",
+          db[HAPTIC_ROLE_BOOST]);
+    /* A role that was never loud is measured against the floor. */
+    haptic_feed_reset();
+    memset(rms, 0, sizeof rms);
+    rms[HAPTIC_ROLE_SKID] = pow(10.0, -50.0 / 20.0);
+    roles_run(rms, second);
+    haptic_feed_roles(lv, NULL);
+    CHECK(fabsf(lv[HAPTIC_ROLE_SKID] - powf(10.0f, -14.0f / 20.0f)) < 0.01f, "quiet skid: %.3f", lv[HAPTIC_ROLE_SKID]);
+    /* Silence: nothing, and -200 dB once it has died away. */
+    rms[HAPTIC_ROLE_SKID] = 0.0;
+    roles_run(rms, 3 * second);
+    haptic_feed_roles(lv, db);
+    CHECK(lv[HAPTIC_ROLE_SKID] < 1e-3f && db[HAPTIC_ROLE_SKID] == -200.0f, "silence: %.4f, %.1f dB",
+          lv[HAPTIC_ROLE_SKID], db[HAPTIC_ROLE_SKID]);
+}
+
 static void test_sides(void)
 {
     const int bin[8] = { 0, 1, 2, 3, 4, 5, 17, 40 };
@@ -107,12 +165,15 @@ static void test_voices(void)
     const int fx[8] = { 17, 18, 17, 18, 17, 18, 17, 18 };
     const float g[8] = { 0.5f, 0.25f, 1, 1, 1, 1, 1, 1 };
     haptic_feed_reader rd;
+    float lv[HAPTIC_ROLES];
 
     map_init();
     haptic_feed_reset();
     memset(buses, 0, sizeof buses);
     buses[1].body = 1.0f;                       /* bus 1: the engine */
+    buses[1].role = HAPTIC_ROLE_ENGINE;
     buses[2].texture = 0.5f;                    /* bus 2: tyres */
+    buses[2].role = HAPTIC_ROLE_SKID;
     apu_haptic_set_buses(buses, 4);
     /* Nobody wants it: no frame. Wanted: a frame. */
     CHECK(!apu_haptic_frame_begin(g_map), "a frame nobody wants");
@@ -140,6 +201,10 @@ static void test_voices(void)
           "body %g %g", r[5][0], r[5][1]);
     CHECK(fabsf(r[5][2] - 0.5f * 0.5f * 0.4f) < 1e-6f && fabsf(r[5][3] - 0.5f * 0.25f * -0.8f) < 1e-6f,
           "texture %g %g", r[5][2], r[5][3]);
+    /* The roles: as heard, without the buses' weights. */
+    haptic_feed_roles(lv, NULL);
+    CHECK(lv[HAPTIC_ROLE_ENGINE] > 0.0f && lv[HAPTIC_ROLE_SKID] > 0.0f && lv[HAPTIC_ROLE_BOOST] == 0.0f,
+          "roles %.3f %.3f %.3f", lv[HAPTIC_ROLE_ENGINE], lv[HAPTIC_ROLE_SKID], lv[HAPTIC_ROLE_BOOST]);
     haptic_feed_want(-1);
 
     /* A port with no bus weighted: never a frame. */
@@ -152,6 +217,7 @@ static void test_voices(void)
 int main(void)
 {
     test_feed();
+    test_roles();
     test_sides();
     test_voices();
     printf("apu_haptic: %d checks, %d failed\n", g_checks, g_fail);

@@ -14,6 +14,7 @@ static apu_haptic_bus s_bus[APU_BUS_MAX];
 static int s_any;                       /* a bus has anything */
 static int8_t s_map[32];
 static float s_frame[APU_BUS_FRAME][HAPTIC_FEED_CH];
+static double s_sumsq[HAPTIC_ROLES];
 
 void apu_haptic_set_buses(const apu_haptic_bus *buses, int n)
 {
@@ -25,7 +26,9 @@ void apu_haptic_set_buses(const apu_haptic_bus *buses, int n)
             s_bus[i].body = 0.0f;
         if (!(s_bus[i].texture > 0.0f))
             s_bus[i].texture = 0.0f;
-        s_any |= s_bus[i].body > 0.0f || s_bus[i].texture > 0.0f;
+        if (s_bus[i].role <= HAPTIC_ROLE_NONE || s_bus[i].role >= HAPTIC_ROLES)
+            s_bus[i].role = HAPTIC_ROLE_NONE;
+        s_any |= s_bus[i].body > 0.0f || s_bus[i].texture > 0.0f || s_bus[i].role;
     }
 }
 
@@ -35,6 +38,7 @@ int apu_haptic_frame_begin(const int8_t spk_map[32])
         return 0;
     memcpy(s_map, spk_map, sizeof s_map);
     memset(s_frame, 0, sizeof s_frame);
+    memset(s_sumsq, 0, sizeof s_sumsq);
     return 1;
 }
 
@@ -63,7 +67,7 @@ void apu_haptic_voice(int bus, const float (*samples)[2], unsigned channels,
     if (bus < 0 || bus >= APU_BUS_MAX || !channels)
         return;
     hb = &s_bus[bus];
-    if (hb->body <= 0.0f && hb->texture <= 0.0f)
+    if (hb->body <= 0.0f && hb->texture <= 0.0f && !hb->role)
         return;
     /* Send b plays channel b % channels (apu_vp.c's mix): the sends' side
      * gains summed by the channel they play, two products a sample. */
@@ -82,10 +86,13 @@ void apu_haptic_voice(int bus, const float (*samples)[2], unsigned channels,
         s_frame[i][1] += hb->body * r;
         s_frame[i][2] += hb->texture * l;
         s_frame[i][3] += hb->texture * r;
+        if (hb->role)
+            s_sumsq[hb->role] += (double)l * l + (double)r * r;
     }
 }
 
 void apu_haptic_frame_end(void)
 {
     haptic_feed_write((const float (*)[HAPTIC_FEED_CH])s_frame, APU_BUS_FRAME);
+    haptic_feed_roles_frame(s_sumsq, APU_BUS_FRAME);
 }

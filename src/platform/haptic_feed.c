@@ -3,6 +3,7 @@
  */
 #include "haptic_feed.h"
 
+#include <math.h>
 #include <string.h>
 
 /* The writer's position is a 64-bit word stored and loaded whole: the hosts
@@ -85,9 +86,62 @@ int haptic_feed_read(haptic_feed_reader *r, float (*out)[HAPTIC_FEED_CH], int n)
     return real;
 }
 
+/* ── roles ───────────────────────────────────────────────────────────── */
+
+static double s_ms[HAPTIC_ROLES];           /* mean square, followed */
+static double s_peak[HAPTIC_ROLES];         /* the loudest lately, RMS */
+static volatile float s_level[HAPTIC_ROLES];
+static volatile float s_db[HAPTIC_ROLES] = { -200.0f, -200.0f, -200.0f, -200.0f, -200.0f };
+static int s_coef_frames;
+static double s_follow, s_fall;
+
+void haptic_feed_roles_frame(const double sumsq[HAPTIC_ROLES], int frames)
+{
+    static const double floor_lin = 0.015848931924611134;   /* -36 dB */
+
+    if (frames <= 0)
+        return;
+    if (frames != s_coef_frames) {
+        double dt = (double)frames / HAPTIC_FEED_RATE;
+        s_follow = 1.0 - exp(-dt * 1000.0 / HAPTIC_ROLE_MS);
+        s_fall = exp(-dt / HAPTIC_ROLE_PEAK_S);
+        s_coef_frames = frames;
+    }
+    for (int r = 1; r < HAPTIC_ROLES; r++) {
+        double ms = sumsq[r] / (2.0 * frames), rms, ref;
+
+        if (!(ms >= 0.0))
+            ms = 0.0;
+        s_ms[r] += (ms - s_ms[r]) * s_follow;
+        rms = sqrt(s_ms[r]);
+        s_peak[r] *= s_fall;
+        if (rms > s_peak[r])
+            s_peak[r] = rms;
+        ref = s_peak[r] > floor_lin ? s_peak[r] : floor_lin;
+        s_level[r] = (float)(rms / ref > 1.0 ? 1.0 : rms / ref);
+        s_db[r] = rms > 1e-10 ? (float)(20.0 * log10(rms)) : -200.0f;
+    }
+}
+
+void haptic_feed_roles(float level[HAPTIC_ROLES], float db[HAPTIC_ROLES])
+{
+    for (int r = 0; r < HAPTIC_ROLES; r++) {
+        if (level)
+            level[r] = r ? s_level[r] : 0.0f;
+        if (db)
+            db[r] = r ? s_db[r] : -200.0f;
+    }
+}
+
 void haptic_feed_reset(void)
 {
     memset(s_ring, 0, sizeof s_ring);
+    memset(s_ms, 0, sizeof s_ms);
+    memset(s_peak, 0, sizeof s_peak);
+    for (int r = 0; r < HAPTIC_ROLES; r++) {
+        s_level[r] = 0.0f;
+        s_db[r] = -200.0f;
+    }
     FEED_BARRIER();
     s_wpos = 0;
 }

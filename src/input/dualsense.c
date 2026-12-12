@@ -148,15 +148,19 @@ static int render_block(xbox_ds5 *h, float *out, int n, double gain)
 static void sound_stats(xbox_ds5 *h, int diag)
 {
     double body, tex, peak;
+    float lv[HAPTIC_ROLES], db[HAPTIC_ROLES];
     Uint32 now = SDL_GetTicks();
 
     if (!diag || !h->want || now - h->stats_at < 1000)
         return;
     h->stats_at = now;
     xbox_HapticsSoundStats(&h->sound, &body, &tex, &peak);
+    haptic_feed_roles(lv, db);
     fprintf(stderr, "  [HAPTICS] %s: sound body %.0f dB, texture %.0f dB, out %.2f; "
-            "feed short %u, restarts %u\n",
-            h->name, body, tex, peak, (unsigned)h->reader.under, (unsigned)h->reader.resync);
+            "engine %.2f (%.0f dB), boost %.2f, skid %.2f, impact %.2f; feed short %u, restarts %u\n",
+            h->name, body, tex, peak, lv[HAPTIC_ROLE_ENGINE], db[HAPTIC_ROLE_ENGINE],
+            lv[HAPTIC_ROLE_BOOST], lv[HAPTIC_ROLE_SKID], lv[HAPTIC_ROLE_IMPACT],
+            (unsigned)h->reader.under, (unsigned)h->reader.resync);
 }
 
 /* ── Bluetooth: report 0x32 every 32/3000 s ────────────────────────────── */

@@ -165,6 +165,12 @@ unsigned xbox_InputHapticsGeneration(void);
 void   xbox_InputSetHapticsSound(double v);
 double xbox_InputHapticsSound(void);
 
+/* A DualSense's adaptive triggers (input.triggers, 0..2, 0.5 the default,
+ * 0 off): their strength, following the game's sound (ds5_triggers.h).
+ * The window's thread drives them (xbox_InputPadTick). Any thread. */
+void   xbox_InputSetTriggers(double v);
+double xbox_InputTriggers(void);
+
 void xbox_InputMapXInput(const XBOX_HOST_XINPUT_GAMEPAD *in, XBOX_GAMEPAD *out);
 void xbox_InputMapSdl(const XBOX_HOST_SDL_GAMEPAD *in, XBOX_GAMEPAD *out);
 

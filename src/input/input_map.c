@@ -185,8 +185,8 @@ int xbox_InputHaptics(void)
 
 unsigned xbox_InputHapticsGeneration(void) { return s_haptics_gen; }
 
-/* -1 until set: its variable then (as s_haptics). */
-static volatile double s_haptics_sound = -1.0;
+/* Both -1 until set: their variable then (as s_haptics). */
+static volatile double s_haptics_sound = -1.0, s_triggers = -1.0;
 
 static double env_strength(recomp_env_id id, double def)
 {
@@ -212,7 +212,17 @@ double xbox_InputHapticsSound(void)
     return s_haptics_sound;
 }
 
+void xbox_InputSetTriggers(double v)
+{
+    s_triggers = v > 0.0 ? (v < 2.0 ? v : 2.0) : 0.0;
+}
 
+double xbox_InputTriggers(void)
+{
+    if (s_triggers < 0.0)
+        s_triggers = env_strength(RENV_INPUT_TRIGGERS, 0.5);
+    return s_triggers;
+}
 
 void xbox_InputMirrorFaceXInput(XBOX_HOST_XINPUT_GAMEPAD *pad)
 {

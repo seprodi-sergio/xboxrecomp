@@ -39,8 +39,9 @@ static int st_first_pad = -1;
 void xbox_InputSetFirstPadPort(int p) { st_first_pad = p; }
 static int st_haptics = -1;
 void xbox_InputSetHaptics(int on) { st_haptics = on; }
-static double st_haptics_sound = -1;
+static double st_haptics_sound = -1, st_triggers = -1;
 void xbox_InputSetHapticsSound(double v) { st_haptics_sound = v; }
+void xbox_InputSetTriggers(double v) { st_triggers = v; }
 static int st_glyphs = -2, st_glyph_refresh;
 void xbox_InputSetGlyphMode(int mode) { st_glyphs = mode; }
 void xbox_InputGlyphsRefresh(void) { st_glyph_refresh++; }
@@ -234,6 +235,7 @@ static void test_keys_frozen(void)
         { XS_INPUT_FIRST_PAD, "input.first_pad", "player1|player2" },
         { XS_INPUT_HAPTICS, "input.haptics", "" },
         { XS_INPUT_HAPTICS_SOUND, "input.haptics_sound", "" },
+        { XS_INPUT_TRIGGERS, "input.triggers", "" },
     };
     CHECK(sizeof k / sizeof k[0] == XS_COUNT
 #if defined(__ANDROID__)
@@ -951,6 +953,15 @@ int main(void)
     CHECK(st_haptics_sound == 0.0);
     xbox_SettingReset(XS_INPUT_HAPTICS_SOUND);
     CHECK(st_haptics_sound == 1.0);
+    /* The adaptive triggers: 50% unless set, 0 off, live. */
+    CHECK(xbox_SettingValue(XS_INPUT_TRIGGERS) == 0.5 && st_triggers == 0.5);
+    CHECK(xbox_SettingGet(XS_INPUT_TRIGGERS)->def == 0.5);
+    xbox_SettingSet(XS_INPUT_TRIGGERS, 0.0);
+    CHECK(st_triggers == 0.0);
+    xbox_SettingSet(XS_INPUT_TRIGGERS, 1.0);
+    CHECK(st_triggers == 1.0);
+    xbox_SettingReset(XS_INPUT_TRIGGERS);
+    CHECK(st_triggers == 0.5);
 
     /* The button prompts (input.glyphs): auto by default, a choice reaches
      * the input layer as it is set and is written by its name. */

@@ -118,6 +118,7 @@ typedef enum {
     XS_GRAPHICS_SOFTBODY,    /* a title's soft-body vehicle damage (drawn only), off as shipped; read at start */
     XS_INPUT_HAPTICS,        /* a DualSense's rumble on its voice coils as a waveform (haptics_synth.h, dualsense.h); off: the pad's own */
     XS_INPUT_HAPTICS_SOUND,  /* with them, how much of the game's own sound the coils play (haptics_sound.h), 0..2 */
+    XS_INPUT_TRIGGERS,       /* a DualSense's adaptive triggers, following the game's sound (ds5_triggers.h), 0..2; 0 off */
 #if defined(__ANDROID__)
     XS_INPUT_VIBRATION,      /* pad motors or the device's vibrator (android_vibration.c) */
     XS_INPUT_TOUCH,          /* the on-screen controls: auto / always / off (touch_pad.h) */

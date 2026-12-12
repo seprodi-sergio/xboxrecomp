@@ -2,10 +2,10 @@
  * apu_haptic.h -- the title's sound into the haptic feed (platform/haptic_feed.h).
  *
  * A title's port says, once, how much of each mixer bus (apu_bus.h) a pad's
- * haptics play (apu_haptic_set_buses): the player's engine as "body" (its
- * low end is felt as it is), a tyre's squeal as "texture" (its loudness
- * becomes a rough buzz). Music, speech and the menus stay out by having
- * nothing.
+ * haptics play and what the bus is to them (apu_haptic_set_buses): the
+ * player's engine as "body" (its low end is felt as it is), a tyre's squeal
+ * as "texture" (its loudness becomes a rough buzz), the boost as a role the
+ * triggers follow. Music, speech and the menus stay out by having nothing.
  *
  * The APU frame thread (apu_vp.c) asks apu_haptic_frame_begin each frame:
  * while no pad wants the feed it answers 0 and nothing else runs. While one
@@ -27,6 +27,7 @@ extern "C" {
 typedef struct apu_haptic_bus {
     float body;                         /* 0..: the sound itself */
     float texture;                      /* 0..: its loudness, as a buzz */
+    int   role;                         /* HAPTIC_ROLE_* (haptic_feed.h) */
 } apu_haptic_bus;
 
 /* The title's port, before the sound starts: one entry per bus, in the
