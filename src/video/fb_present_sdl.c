@@ -161,6 +161,7 @@ extern void xbox_log_thread_role(const char *role, uint32_t routine);
 extern void xbox_InputSetMainPump(int on);   /* src/input/xinput_device.c */
 extern void xbox_InputInit(void);            /* src/input/input_core.c */
 extern void xbox_InputPadEvent(const SDL_Event *ev); /* src/input/xinput_device.c */
+extern void xbox_InputPadTick(void);                 /* src/input/xinput_device.c */
 extern void xbox_InputShutdown(void);                /* src/input/input_core.c */
 extern int  xbox_InputAnyOpen(void);
 
@@ -2228,6 +2229,10 @@ int xbox_HostWindowMain(int (*guest_main)(void))
                 }
             } while (SDL_PollEvent(&ev));
         }
+        /* A DualSense's HD haptics follow the setting (input.haptics, which
+         * the overlay may just have changed): opened and closed here, on the
+         * thread that owns the controllers. */
+        xbox_InputPadTick();
 #if defined(XBOXRECOMP_HAVE_OVERLAY)
         ov_open = s_layer && xbox_OverlayOpen();    /* a key in this batch may have opened it */
 #endif

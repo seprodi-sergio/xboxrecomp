@@ -148,6 +148,16 @@ void xbox_InputSetFirstPadPort(int port);
 int  xbox_InputFirstPadPort(void);
 unsigned xbox_InputFirstPadGeneration(void);
 
+/* HD haptics (input.haptics, the overlay's Controls page): 0, the default,
+ * leaves a DualSense's rumble to the controller's own imitation of two
+ * motors; 1 plays the title's rumble on its two voice coils as a waveform
+ * (haptics_synth.h, dualsense.h), over Bluetooth and USB. Other pads rumble
+ * as before either way. The SDL backend picks a change up on the window's
+ * thread by the generation. Any thread. */
+void xbox_InputSetHaptics(int on);
+int  xbox_InputHaptics(void);
+unsigned xbox_InputHapticsGeneration(void);
+
 void xbox_InputMapXInput(const XBOX_HOST_XINPUT_GAMEPAD *in, XBOX_GAMEPAD *out);
 void xbox_InputMapSdl(const XBOX_HOST_SDL_GAMEPAD *in, XBOX_GAMEPAD *out);
 

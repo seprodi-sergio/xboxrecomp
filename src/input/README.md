@@ -9,6 +9,10 @@ Maps the Xbox controller API to Windows XInput. The original Xbox used `XInputGe
 | `xinput_xbox.h` | Public header: types, button constants, function prototypes |
 | `input_map.h`, `input_map.c` | The host → Xbox mapping table, the pure map and deadzone helpers |
 | `pad_glyphs.h`, `pad_glyphs.c` | Which button prompts go with the pad in use (`input.glyphs`): a pad's family from SDL's type and its USB ids, the glyph set from the setting, the family and the face layout. Pure, plus the state a title listens to |
+| `rumble_curve.h`, `rumble_curve.c` | A title's motor speed to a host motor's level: peak, gate, strength, release. Pure |
+| `haptics_synth.h`, `haptics_synth.c` | The two motor levels as two voice-coil waveforms, for a DualSense's HD haptics. Pure |
+| `dualsense_report.h`, `dualsense_report.c` | The DualSense's Bluetooth haptics report (0x32): layout, samples, CRC. Pure |
+| `dualsense.h`, `dualsense.c` | A DualSense's HD haptics: the report stream over Bluetooth, its sound card over USB (SDL hosts) |
 | `input_core.c` | The public API: connection cache, probe backoff, keyboard merge, shutdown |
 | `input_backend.h` | The seam between `input_core.c` and a host backend (tests swap it) |
 | `xinput_device.c` | Host backends: XInput (Windows, Proton) and SDL2 GameController |
@@ -366,6 +370,108 @@ On Android SDL2 cannot rumble a pad (2.32's joystick driver has no rumble):
 the first pad's rumble goes to the device's own vibrator when that pad is the
 device's built-in one (`android_vibration.c`, `RECOMP_ANDROID_VIBRATION`),
 and an external pad does not rumble.
+
+### A DualSense over Bluetooth, and SDL2
+
+A DualSense on Bluetooth starts in its simple reports, and SDL2's PS5 driver
+sends it nothing there, rumble included (`UpdateEffects` answers Unsupported
+until the enhanced reports are on). SDL2 turns them on only with
+`SDL_HINT_JOYSTICK_HIDAPI_PS5_RUMBLE`, whose default is the PS4 hint's, off,
+or when another program has switched the pad already (Steam does). The SDL
+backend sets the hint to 1 before any pad opens (`sdl_init`), so the Windows
+build (real SDL2 2.32.10) gets the enhanced reports too, which HD haptics
+need (below); sdl2-compat over SDL3, the macOS and Linux packages, has them
+on by default (`SDL_HINT_JOYSTICK_ENHANCED_REPORTS`). That a DualSense on
+Bluetooth also takes the ordinary rumble on Windows now follows from SDL's
+code; it has not been confirmed on a pad yet. The switch lasts until the pad is
+turned off: meanwhile a program reading it through DirectInput sees the
+enhanced reports. `SDL_JOYSTICK_HIDAPI_PS5_RUMBLE=0` in the environment
+leaves the pad as it was.
+
+### HD haptics (DualSense)
+
+`input.haptics` (settings.toml; the overlay's Controls page as "HD haptics
+(DualSense)", not on Android; `RECOMP_INPUT_HAPTICS=1`), off by default. On,
+a DualSense plays the title's rumble on its two voice coils as a waveform
+instead of through the controller's own imitation of two motors. Other pads
+rumble as before either way.
+
+The levels are the rumble curve's, as every backend gets them (the strength
+applies). `haptics_synth.c` makes each motor an oscillator whose frequency
+rises with its level, the way a motor spins up:
+
+| | Coil | Frequency, faint to full | Amplitude at full |
+|---|---|---|---|
+| heavy (the title's left motor) | left, 0.3 of it on the right | 34 to 50 Hz, with its second harmonic | 0.8 |
+| light (the title's right motor) | right, 0.3 of it on the left | 85 to 110 Hz, with its second harmonic | 0.36 |
+| thump | both | 45 Hz, decaying in 25 ms | 0.5 of a sudden rise of either motor (0.3 or more over what plays), at most one per 150 ms |
+
+A level is followed sample by sample (5 ms up, 20 ms down) and the phases
+carry on through a change of frequency, so a step is no click; a soft clip
+keeps everything at once inside full scale. The motors' mapping is dsz's
+(MIT, tuned on a DualSense; its `haptics/synth.rs`): the heavy motor low on
+the left, the light one higher and quieter on the right, where the coils
+answer most. The cross feed, the thump and the harmonic are this port's.
+`RECOMP_INPUT_HAPTICS_TUNE` moves every number of the first two rows for
+tuning on a pad, as `key=value` entries separated by `;` or spaces:
+`heavy=34:50;light=85:110;heavy_amp=0.8;light_amp=0.36;cross=0.3;punch=0.5;gain=1`
+are the defaults (a frequency `heavy=40` does not move with the level).
+
+How the samples reach the pad (`dualsense.c`) depends on its link, which SDL
+tells by the pad's power level: wired from the moment it opens on USB, its
+battery on Bluetooth (the GUID's bus field says USB for both in SDL2):
+
+- Bluetooth: output report 0x32, 32 stereo frames of signed bytes at 3 kHz,
+  so one every 32/3000 s (`dualsense_report.h` has the layout, as SAxense
+  worked it out; written from that description, no code taken), from a
+  thread of its own on a second HID handle to the device (`SDL_hid_open_path`
+  on the path SDL gives for the pad; SDL keeps its own handle and its own
+  reports, and no lightbar or LED byte rides in these). The reports go out on
+  a grid from the first, so the rate holds whatever `SDL_Delay` rounds to; a
+  report two periods late starts the grid again rather than catching up in a
+  burst. Only while there is something to play: after `DS5_IDLE_MS` (300 ms)
+  of silence the stream stops and the radio is left alone. 25 failed writes
+  in a row end it for good (`[INPUT] ...: HD haptics stopped`). It needs the
+  enhanced reports above.
+- USB: the pad is a sound card of four channels as well, its coils on the
+  third and fourth. An SDL audio device opened on it plays them at 48 kHz,
+  the first two (the speaker) silent. Only with exactly one controller sound
+  card, since which card is which pad is not known otherwise (a DualShock 4
+  has the same name on Windows), and only with the card at four channels: at
+  two the system would fold the coils into the speaker. On Windows that is
+  the controller's speakers set to Quadraphonic in Sound settings; the card's
+  volume there is the haptics' strength too.
+
+SDL's rumble stays at zero for a pad with HD haptics: with any rumble there
+SDL tells the pad to give its coils back to its imitation ("disable audio
+haptics"), and any 0x32 report takes them from it, so the two would fight.
+A pad SDL reads through another driver than HIDAPI (Linux evdev without
+hidraw access, Apple's GameController framework) has no device to write
+to and rumbles as before. The log says what each DualSense got:
+`[INPUT] controller "..." ...: HD haptics over Bluetooth`, or `no HD haptics
+(why); it rumbles as before`; `RECOMP_TRACE=input_diag` adds
+`[HAPTICS] ...: stream on` and `stream off (N reports, N late)`.
+
+The window's thread starts and stops them, as it opens and closes the pads:
+at a pad's open with the setting on, and at a change of the setting
+(`xbox_InputPadTick`, once a turn of its loop, by
+`xbox_InputHapticsGeneration`). A pad unplugged ends its stream before SDL
+closes it; `xbox_InputShutdown` ends every stream first, a level that plays
+falling for at most `DS5_END_REPORTS` (128 ms). A level nobody gives again
+for `XBOX_RUMBLE_EFFECT_MS` falls silent, as SDL's effect does; a process
+that dies stops sending, and what the pad does then is its own (not
+documented, and not measured here). Not tried on a Mac: no 0x32 sender is
+known to run there.
+
+Tried on 2026-12-12 on a Windows desktop (the Vulkan build, Burnout 3's PAL
+disc) with a DualSense on Bluetooth, in races and the menus: the rumble plays
+on the coils as above. Not tried yet: USB, Linux and the Steam Deck, a
+DualSense Edge, two DualSense at once.
+
+`tests/input_haptics` checks the waveforms and the report (the CRCs against
+zlib's), `tests/input_haptics_stream` the Bluetooth stream with its reports
+caught (rate, layout, counters, the stop, a level nobody renews, the close,
+a pad that takes nothing).
 
 ## Touch controls (Android)
 

@@ -3,6 +3,10 @@
 #   input_core.c    public API, connection cache, probe backoff, rumble
 #   pad_glyphs.c    which button prompts go with the pad in use (pure + state)
 #   rumble_curve.c  a title's motor speed to a host motor's level (pure)
+#   haptics_synth.c the two motor levels as two voice-coil waveforms (pure)
+#   dualsense_report.c the DualSense's Bluetooth haptics report (pure)
+#   dualsense.c     a DualSense's HD haptics: the report stream (Bluetooth),
+#                   its sound card (USB); SDL hosts
 #   xinput_device.c host backends (XInput on Windows, SDL2 elsewhere)
 #   keyboard.c      the key table and the one key map (every host)
 #   keyboard_sdl.c  the SDL window's key events into that table (POSIX)
@@ -14,6 +18,7 @@ add_library(xbox_input STATIC
     pad_glyphs.c
     input_core.c
     rumble_curve.c
+    haptics_synth.c
     xinput_device.c
     keyboard.c
     touch_pad.c
@@ -25,7 +30,8 @@ if(WIN32 AND NOT XBOXRECOMP_WIN_VULKAN)
     target_link_libraries(xbox_input PUBLIC platform xinput)
 else()
     find_package(SDL2 REQUIRED)
-    target_sources(xbox_input PRIVATE keyboard_sdl.c touch_pad_sdl.c)
+    target_sources(xbox_input PRIVATE keyboard_sdl.c touch_pad_sdl.c
+                   dualsense.c dualsense_report.c)
     if(ANDROID)
         # The title's rumble on the device's own vibrator (JNI).
         target_sources(xbox_input PRIVATE android_vibration.c)
@@ -50,6 +56,10 @@ add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../../tests/pad_glyphs
 # (every host, pure arithmetic).
 add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../../tests/input_rumble
                  ${CMAKE_CURRENT_BINARY_DIR}/input_rumble)
+# The DualSense's haptics: the waveforms and the Bluetooth report around them
+# (every host, pure arithmetic).
+add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../../tests/input_haptics
+                 ${CMAKE_CURRENT_BINARY_DIR}/input_haptics)
 # The on-screen controls and their merge into port 0 (every host, pure).
 add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../../tests/input_touch
                  ${CMAKE_CURRENT_BINARY_DIR}/input_touch)
@@ -60,6 +70,12 @@ add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../../tests/input_keyboard
 if(XR_SDL_HOST)
     add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../../tests/input_keyboard_sdl
                      ${CMAKE_CURRENT_BINARY_DIR}/input_keyboard_sdl)
+    if(NOT ANDROID)
+        # A DualSense's Bluetooth haptics stream with its reports caught:
+        # the rate, the reports, the stop, a level nobody renews, the close.
+        add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../../tests/input_haptics_stream
+                         ${CMAKE_CURRENT_BINARY_DIR}/input_haptics_stream)
+    endif()
     if(NOT WIN32 AND NOT ANDROID)
         # The SDL pad backend's rumble against a virtual controller: no gap
         # while held, an end by itself, stopped at every exit.

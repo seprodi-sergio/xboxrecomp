@@ -229,6 +229,10 @@ static xs_setting s_set[XS_COUNT] = {
     [XS_ONLINE_MODE]        = SETTING("online.mode", XS_CHOICE, XS_RESTART, RENV_ONLINE, k_online, NULL, 0, 0, 0),
     [XS_ONLINE_REACTIONS]   = SETTING("online.reactions", XS_BOOL, XS_RESTART, RENV_ONLINE_REACTIONS, NULL, NULL, 0, 0, 1),
     [XS_GRAPHICS_SOFTBODY]  = SETTING("graphics.softbody", XS_BOOL, XS_RESTART, RENV_GFX_SOFTBODY, NULL, NULL, 0, 0, 0),
+    /* A DualSense's HD haptics (input_map.h, dualsense.h). Live: the pads
+     * change over on the window's thread. Off as before until it has been
+     * felt on more pads. */
+    [XS_INPUT_HAPTICS]      = SETTING("input.haptics", XS_BOOL, 0, RENV_INPUT_HAPTICS, NULL, NULL, 0, 0, 0),
     [XS_GAME_RACE_CLOCK]    = SETTING("game.race_clock", XS_BOOL, 0, RENV_GAME_RACE_CLOCK, NULL, NULL, 0, 0, 0),
     /* With a music folder set: the title starts on the custom soundtrack the
      * player last chose in its EA GAMES TRAX screen (the port does it;
@@ -610,6 +614,9 @@ static void apply(xs_id id)
         break;
     case XS_INPUT_FIRST_PAD:
         xbox_InputSetFirstPadPort((int)v);
+        break;
+    case XS_INPUT_HAPTICS:
+        xbox_InputSetHaptics(v != 0.0);
         break;
 #if defined(__ANDROID__)
     case XS_INPUT_TOUCH:
@@ -1093,6 +1100,7 @@ void xbox_SettingsFinish(void)
     xbox_InputSetFaceLayoutNintendo(s_set[XS_INPUT_FACE_LAYOUT].value != 0.0);
     xbox_InputSetControlScheme((int)s_set[XS_INPUT_CONTROL_SCHEME].value);
     xbox_InputSetFirstPadPort((int)s_set[XS_INPUT_FIRST_PAD].value);
+    xbox_InputSetHaptics(s_set[XS_INPUT_HAPTICS].value != 0.0);
     xbox_InputSetGlyphMode((int)s_set[XS_INPUT_GLYPHS].value);
 #if defined(__ANDROID__)
     apply_touch();

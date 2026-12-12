@@ -506,6 +506,7 @@ static constexpr Meta k_meta[XS_COUNT] = {
     /* XS_ONLINE_REACTIONS */ { XS_ONLINE_REACTIONS, "Quick reactions", "Shows the quick reactions (GG, LET'S GO! and the like) the other players send with the d-pad in the game lobby and on the results screen. Off hides them; the reactions are still sent.", 1, FMT_PLAIN, NULL, 0 },
     /* XS_GAME_LANGUAGE */      { XS_GAME_LANGUAGE, "Language", "The language of the game's text, speech and films, as an Xbox set to that language would show them. Only the languages on your disc are offered.", 1, FMT_PLAIN, n_language, 0 },
     /* XS_GRAPHICS_SOFTBODY */  { XS_GRAPHICS_SOFTBODY, "Soft-body damage", "Cars crumple, tear and bend where they are hit, with the game's own sparks and debris where metal rips, instead of only losing panels. Drawn only: handling and the race are unchanged. Costs CPU in big pile-ups.", 1, FMT_PLAIN, NULL, 0 },
+    /* XS_INPUT_HAPTICS */      { XS_INPUT_HAPTICS, "HD haptics (DualSense)", "A PS5 controller plays the rumble on its two haptic motors as a waveform: deep for the heavy motor, a fine buzz for the light one, a thump on a crash. Off leaves the controller's own imitation of rumble. Bluetooth or USB; other controllers rumble as before. Rumble strength applies either way.", 1, FMT_PLAIN, NULL, 0 },
 #if defined(__ANDROID__)
     /* XS_INPUT_VIBRATION */    { XS_INPUT_VIBRATION, "Vibration", "Where rumble goes. Auto uses this device's vibrator while its built-in controls are in use. External controllers don't rumble on Android; This device vibrates anyway.", 1, FMT_PLAIN, n_vibration, 0 },
     /* XS_INPUT_TOUCH */        { XS_INPUT_TOUCH, "Touch controls", "On-screen controls. In a race: steer with the left thumb anywhere on the left half, GAS, BRAKE and BOOST on the right (BOOST keeps accelerating). In menus: a d-pad and A B X Y. Pause and this menu are at the top, left of centre. Auto hides them while a controller is used and shows them again when you touch the screen.", 1, FMT_PLAIN, n_touch, 0 },
@@ -1663,6 +1664,9 @@ static int page_rows(int page, Row *r)
         SET(XS_INPUT_RUMBLE);
 #if defined(__ANDROID__)
         SET(XS_INPUT_VIBRATION);
+#else
+        /* Only here: on Android SDL2 reaches no pad's rumble at all. */
+        SET(XS_INPUT_HAPTICS);
 #endif
         SET(XS_INPUT_DEADZONE); SET(XS_INPUT_TRIGGER_DEADZONE);
 #if defined(__ANDROID__)

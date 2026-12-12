@@ -37,6 +37,8 @@ static int st_scheme = -1;
 void xbox_InputSetControlScheme(int s) { st_scheme = s; }
 static int st_first_pad = -1;
 void xbox_InputSetFirstPadPort(int p) { st_first_pad = p; }
+static int st_haptics = -1;
+void xbox_InputSetHaptics(int on) { st_haptics = on; }
 static int st_glyphs = -2, st_glyph_refresh;
 void xbox_InputSetGlyphMode(int mode) { st_glyphs = mode; }
 void xbox_InputGlyphsRefresh(void) { st_glyph_refresh++; }
@@ -228,6 +230,7 @@ static void test_keys_frozen(void)
         { XS_GAME_LANGUAGE, "game.language", "english|japanese|german|french|spanish|italian|korean|chinese|portuguese|dutch|swedish" },
         { XS_GRAPHICS_SOFTBODY, "graphics.softbody", "" },
         { XS_INPUT_FIRST_PAD, "input.first_pad", "player1|player2" },
+        { XS_INPUT_HAPTICS, "input.haptics", "" },
     };
     CHECK(sizeof k / sizeof k[0] == XS_COUNT
 #if defined(__ANDROID__)
@@ -924,6 +927,15 @@ int main(void)
     CHECK(st_first_pad == 1);
     xbox_SettingReset(XS_INPUT_FIRST_PAD);
     CHECK(st_first_pad == 0);
+    /* A DualSense's HD haptics: off unless set (the start told the input
+     * layer so), and live. */
+    CHECK(xbox_SettingValue(XS_INPUT_HAPTICS) == 0 && st_haptics == 0);
+    CHECK(xbox_SettingGet(XS_INPUT_HAPTICS)->def == 0);
+    CHECK(xbox_SettingGet(XS_INPUT_HAPTICS)->type == XS_BOOL);
+    xbox_SettingSet(XS_INPUT_HAPTICS, 1);
+    CHECK(st_haptics == 1);
+    xbox_SettingReset(XS_INPUT_HAPTICS);
+    CHECK(st_haptics == 0);
 
     /* The button prompts (input.glyphs): auto by default, a choice reaches
      * the input layer as it is set and is written by its name. */

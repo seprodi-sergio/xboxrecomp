@@ -88,6 +88,7 @@ const xbox_input_backend xbox_input_host_backend = {
 
 #include <SDL.h>
 #include "pad_glyphs.h"
+#include "dualsense.h"
 #include <pthread.h>
 #include <stdio.h>
 #include <time.h>
@@ -169,6 +170,10 @@ static struct {
     SDL_GameController *c;
     SDL_JoystickID id;
     int port;                         /* -1: no input yet */
+    /* A DualSense's HD haptics (dualsense.h), or NULL: the pad's rumble goes
+     * there instead of to SDL. Set and cleared on the window's thread, under
+     * g_pads_lock; read by set_state under it. */
+    xbox_ds5 *hap;
 } g_open[PAD_OPEN_MAX];
 
 static void pad_describe(SDL_GameController *c, char *out, size_t n)
@@ -237,6 +242,78 @@ static void pad_active(SDL_GameController *c)
     xbox_InputSetActivePad(f, labels);
 }
 
+/* Window thread: HD haptics for the controller in slot k (input.haptics on),
+ * if it is a DualSense that can have them (dualsense.h); the log says which,
+ * or why not. Nothing for any other pad, nothing on Android (no pad there
+ * reaches SDL's rumble at all). */
+static void pad_haptics_start(int k)
+{
+#if !defined(__ANDROID__)
+    SDL_GameController *c = g_open[k].c;
+    char d[160], why[256] = "";
+    xbox_ds5 *h;
+
+    if (!c || g_open[k].hap || SDL_GameControllerGetType(c) != SDL_CONTROLLER_TYPE_PS5)
+        return;
+    pad_describe(c, d, sizeof d);
+    h = xbox_Ds5Open(c, why, sizeof why);
+    if (!h) {
+        XR_NOTICE("[INPUT] controller %s: no HD haptics (%s); it rumbles as before\n", d, why);
+        return;
+    }
+    pthread_mutex_lock(&g_pads_lock);
+    if (g_pads_closed) {
+        pthread_mutex_unlock(&g_pads_lock);
+        xbox_Ds5Close(h);
+        return;
+    }
+    g_open[k].hap = h;
+    /* SDL's rumble to zero, and kept there (set_state): with any rumble SDL
+     * tells the pad to give its coils to its own imitation of two motors.
+     * The level the title holds reaches the haptics at the next refresh
+     * (input_core.c, XBOX_RUMBLE_REFRESH_MS). */
+    SDL_GameControllerRumble(c, 0, 0, 0);
+    pthread_mutex_unlock(&g_pads_lock);
+    XR_NOTICE("[INPUT] controller %s: HD haptics over %s\n", d, xbox_Ds5Link(h));
+#else
+    (void)k;
+#endif
+}
+
+/* Window thread (and the end of the run): slot k's haptics stopped. Its
+ * rumble goes to SDL again from the next refresh. */
+static void pad_haptics_stop(int k)
+{
+    xbox_ds5 *h;
+
+    pthread_mutex_lock(&g_pads_lock);
+    h = g_open[k].hap;
+    g_open[k].hap = NULL;
+    pthread_mutex_unlock(&g_pads_lock);
+    /* Outside the lock: the stream's last reports are waited for. */
+    xbox_Ds5Close(h);
+}
+
+/* Window thread, once a turn of its loop (fb_present_sdl.c): input.haptics
+ * changed, so every open controller starts or stops its haptics. */
+void xbox_InputPadTick(void)
+{
+    static unsigned gen;
+    unsigned g = xbox_InputHapticsGeneration();
+
+    if (g == gen)
+        return;
+    gen = g;
+    for (int k = 0; k < PAD_OPEN_MAX; k++) {
+        if (!g_open[k].c)
+            continue;
+        if (xbox_InputHaptics())
+            pad_haptics_start(k);
+        else
+            pad_haptics_stop(k);
+    }
+}
+
 /* Window thread: open the controller at device index i if it is not open. */
 static void pad_open_index(int i)
 {
@@ -278,6 +355,8 @@ static void pad_open_index(int i)
     }
 #endif
     XR_NOTICE( "[INPUT] controller %s opened; it gets a port at its first input\n", d);
+    if (xbox_InputHaptics())
+        pad_haptics_start(free_k);
 }
 
 /* Window thread: Input > First controller changed, so every controller gives
@@ -344,6 +423,8 @@ void xbox_InputPadEvent(const SDL_Event *ev)
         for (int k = 0; k < PAD_OPEN_MAX; k++) {
             if (!g_open[k].c || g_open[k].id != ev->cdevice.which)
                 continue;
+            /* Its haptics first: their stream writes to the same device. */
+            pad_haptics_stop(k);
             pthread_mutex_lock(&g_pads_lock);
             if (g_open[k].port >= 0)
                 g_pads[g_open[k].port] = NULL;
@@ -413,6 +494,19 @@ static void sdl_init(void)
 {
     /* Game controllers pull in SDL events; keep SIGINT/SIGTERM default. */
     SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
+#if defined(SDL_HINT_JOYSTICK_HIDAPI_PS5_RUMBLE)
+    /* A DualSense over Bluetooth starts in its simple reports, and SDL2's
+     * driver sends it nothing there: no rumble (UpdateEffects is Unsupported
+     * until the enhanced reports are on), and no HD haptics either (the pad
+     * takes report 0x32 in its enhanced mode). SDL2 turns them on only with
+     * this hint (SDL_hidapi_ps5.c; its default is the PS4 hint's, off), at
+     * the pad's open or later, and for good: until the pad is switched off,
+     * a program reading it through DirectInput sees the enhanced reports.
+     * sdl2-compat over SDL3 (the macOS and Linux packages) has them on by
+     * default (SDL_HINT_JOYSTICK_ENHANCED_REPORTS). Before any pad opens;
+     * SDL_JOYSTICK_HIDAPI_PS5_RUMBLE=0 in the environment still wins. */
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS5_RUMBLE, "1");
+#endif
     if (!SDL_WasInit(SDL_INIT_GAMECONTROLLER))
         SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER);
 #if defined(__ANDROID__)
@@ -485,6 +579,16 @@ static DWORD sdl_set_state(DWORD port, const XBOX_VIBRATION *v)
         pthread_mutex_unlock(&g_pads_lock);
         return ERROR_DEVICE_NOT_CONNECTED;
     }
+    /* A DualSense with HD haptics: the levels go to its coils, and SDL's
+     * rumble stays at zero (pad_haptics_start). The haptics end a level
+     * nobody renews by themselves, as SDL's effect does. */
+    for (int k = 0; k < PAD_OPEN_MAX; k++) {
+        if (g_open[k].c == c && g_open[k].hap) {
+            xbox_Ds5Levels(g_open[k].hap, v->wLeftMotorSpeed, v->wRightMotorSpeed);
+            pthread_mutex_unlock(&g_pads_lock);
+            return ERROR_SUCCESS;
+        }
+    }
     /* SDL rumble needs a duration: XBOX_RUMBLE_EFFECT_MS, which
      * input_core.c renews every XBOX_RUMBLE_REFRESH_MS while the level is
      * held (the same level again only moves SDL's expiry on: no write to the
@@ -549,6 +653,11 @@ static void sdl_shutdown(void)
     pthread_mutex_lock(&g_pads_lock);
     g_pads_closed = 1;
     for (int k = 0; k < PAD_OPEN_MAX; k++) {
+        /* HD haptics first: a level that plays falls silent and the stream
+         * ends before the pads are let go. Under the lock: none starts after
+         * this, and a stream takes no lock of ours. */
+        xbox_Ds5Close(g_open[k].hap);
+        g_open[k].hap = NULL;
         if (g_open[k].c)
             all[n++] = g_open[k].c;
         g_open[k].c = NULL;

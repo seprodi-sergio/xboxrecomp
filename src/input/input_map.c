@@ -159,6 +159,32 @@ void xbox_InputSetFirstPadPort(int port)
 int      xbox_InputFirstPadPort(void)       { return s_first_pad_port; }
 unsigned xbox_InputFirstPadGeneration(void) { return s_first_pad_gen; }
 
+/* -1 until set: RECOMP_INPUT_HAPTICS then, so a build without the settings
+ * layer (which sets it at start) reads the variable too. */
+static volatile int s_haptics = -1;
+static volatile unsigned s_haptics_gen;
+
+void xbox_InputSetHaptics(int on)
+{
+    on = on != 0;
+    if (on != xbox_InputHaptics()) {
+        s_haptics = on;
+        s_haptics_gen++;
+    }
+}
+
+int xbox_InputHaptics(void)
+{
+    if (s_haptics < 0) {
+        const char *v = recomp_env(RENV_INPUT_HAPTICS);
+        s_haptics = v && (!strcmp(v, "1") || !strcmp(v, "true") || !strcmp(v, "on")
+                          || !strcmp(v, "yes"));
+    }
+    return s_haptics;
+}
+
+unsigned xbox_InputHapticsGeneration(void) { return s_haptics_gen; }
+
 void xbox_InputMirrorFaceXInput(XBOX_HOST_XINPUT_GAMEPAD *pad)
 {
     uint16_t b = pad->wButtons, o = (uint16_t)(b & ~(XBOX_XI_A | XBOX_XI_B | XBOX_XI_X | XBOX_XI_Y));
