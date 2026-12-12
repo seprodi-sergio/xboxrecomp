@@ -158,6 +158,13 @@ void xbox_InputSetHaptics(int on);
 int  xbox_InputHaptics(void);
 unsigned xbox_InputHapticsGeneration(void);
 
+/* How much of the game's own sound HD haptics play (input.haptics_sound,
+ * 0..2, 1 the default, 0 none: the rumble alone): the engine, the tyres, the
+ * boost, impacts, as the title's port weighted its buses (apu_haptic.h,
+ * haptics_sound.h). Read by the haptics' stream at each block. Any thread. */
+void   xbox_InputSetHapticsSound(double v);
+double xbox_InputHapticsSound(void);
+
 void xbox_InputMapXInput(const XBOX_HOST_XINPUT_GAMEPAD *in, XBOX_GAMEPAD *out);
 void xbox_InputMapSdl(const XBOX_HOST_SDL_GAMEPAD *in, XBOX_GAMEPAD *out);
 

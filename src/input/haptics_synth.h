@@ -99,10 +99,17 @@ void xbox_HapticsSetLevels(xbox_haptics_synth *s, double heavy, double light);
 /* `frames` samples of the two coils, interleaved left, right, each in
  * -gain..gain. */
 void xbox_HapticsRender(xbox_haptics_synth *s, float *out, int frames);
+/* The same before the soft clip (gain times the sum): for a caller that adds
+ * more and clips the whole (dualsense.c, with the game's sound). */
+void xbox_HapticsRenderRaw(xbox_haptics_synth *s, float *out, int frames);
 
 /* 1 when the output is silence and stays so until a level is set: both
  * levels 0, nothing left of a fall or of a thump. */
 int xbox_HapticsIdle(const xbox_haptics_synth *s);
+
+/* The soft clip the synth ends with (linear to XBOX_HAPTICS_KNEE, then bent
+ * towards 1 with the same slope at the knee): for a mix of it and more. */
+double xbox_HapticsSoftClip(double x);
 
 /* RECOMP_INPUT_HAPTICS_TUNE: entries "key=value" separated by ';' or ' ',
  * over *p: heavy=LO:HI and light=LO:HI (Hz, 10..1000, LO <= HI; one value

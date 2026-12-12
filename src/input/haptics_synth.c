@@ -65,7 +65,7 @@ static double shape(double ph)
 }
 
 /* Linear to the knee, then bent towards 1 with the same slope at the knee. */
-static double soft_clip(double x)
+double xbox_HapticsSoftClip(double x)
 {
     const double k = XBOX_HAPTICS_KNEE;
     double a = fabs(x);
@@ -76,7 +76,19 @@ static double soft_clip(double x)
     return x < 0.0 ? -a : a;
 }
 
+static void render(xbox_haptics_synth *s, float *out, int frames, int clip);
+
 void xbox_HapticsRender(xbox_haptics_synth *s, float *out, int frames)
+{
+    render(s, out, frames, 1);
+}
+
+void xbox_HapticsRenderRaw(xbox_haptics_synth *s, float *out, int frames)
+{
+    render(s, out, frames, 0);
+}
+
+static void render(xbox_haptics_synth *s, float *out, int frames, int clip)
 {
     const xbox_haptics_params *p = &s->p;
     const double lo[2] = { p->heavy_lo, p->light_lo };
@@ -113,8 +125,13 @@ void xbox_HapticsRender(xbox_haptics_synth *s, float *out, int frames)
             s->gap--;
         l = w[0] + cross * w[1] + t;
         r = w[1] + cross * w[0] + t;
-        out[2 * n]     = (float)(gain * soft_clip(l));
-        out[2 * n + 1] = (float)(gain * soft_clip(r));
+        if (clip) {
+            out[2 * n]     = (float)(gain * xbox_HapticsSoftClip(l));
+            out[2 * n + 1] = (float)(gain * xbox_HapticsSoftClip(r));
+        } else {
+            out[2 * n]     = (float)(gain * l);
+            out[2 * n + 1] = (float)(gain * r);
+        }
     }
 }
 

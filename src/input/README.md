@@ -11,6 +11,7 @@ Maps the Xbox controller API to Windows XInput. The original Xbox used `XInputGe
 | `pad_glyphs.h`, `pad_glyphs.c` | Which button prompts go with the pad in use (`input.glyphs`): a pad's family from SDL's type and its USB ids, the glyph set from the setting, the family and the face layout. Pure, plus the state a title listens to |
 | `rumble_curve.h`, `rumble_curve.c` | A title's motor speed to a host motor's level: peak, gate, strength, release. Pure |
 | `haptics_synth.h`, `haptics_synth.c` | The two motor levels as two voice-coil waveforms, for a DualSense's HD haptics. Pure |
+| `haptics_sound.h`, `haptics_sound.c` | The game's own sound (`src/platform/haptic_feed.h`) as the coils play it: body and texture. Pure |
 | `dualsense_report.h`, `dualsense_report.c` | The DualSense's Bluetooth haptics report (0x32): layout, samples, CRC. Pure |
 | `dualsense.h`, `dualsense.c` | A DualSense's HD haptics: the report stream over Bluetooth, its sound card over USB (SDL hosts) |
 | `input_core.c` | The public API: connection cache, probe backoff, keyboard merge, shutdown |
@@ -468,10 +469,57 @@ disc) with a DualSense on Bluetooth, in races and the menus: the rumble plays
 on the coils as above. Not tried yet: USB, Linux and the Steam Deck, a
 DualSense Edge, two DualSense at once.
 
-`tests/input_haptics` checks the waveforms and the report (the CRCs against
-zlib's), `tests/input_haptics_stream` the Bluetooth stream with its reports
-caught (rate, layout, counters, the stop, a level nobody renews, the close,
-a pad that takes nothing).
+#### The game's sound
+
+With HD haptics on, the coils also play what the game sounds like, at
+`input.haptics_sound` (the overlay's "Game sounds on the haptics", under HD
+haptics; `RECOMP_INPUT_HAPTICS_SOUND`, 0..2, 1 by default; 0 is the rumble
+alone): the engine as it pulls, the tyres on the road and when they skid,
+the boost, a crash. The title's rumble says little of those (Burnout 3's is
+mostly crashes); its sound says all of them.
+
+- The title's port weights the buses of the host mixer once
+  (`apu_haptic_set_buses`, `src/apu/apu_haptic.h`): how much of a bus is
+  "body" (the sound's low end as it is: the engine's firing, a crash's
+  thud) and how much "texture" (its loudness as a rough buzz: a squeal, the
+  boost's rush). A bus with nothing (music, speech, films, menus) is never
+  felt.
+- The APU's frame thread (`apu_vp.c`) gives each voice it mixes to
+  `apu_haptic_voice` with its bus (the mixer's classifier, which runs for
+  this with the mixer off too; the sound itself is mixed as before), only
+  while a pad wants the feed: otherwise it is one branch a frame. Its samples
+  go in with the title's own gains, left and right by the speaker each send
+  lands on, into `haptic_feed` (`src/platform`): a 48 kHz ring of four
+  channels (body and texture, left and right) that any number of pads read
+  at their own pace, about 25 ms behind the writer. A writer that is late
+  costs a reader one silent block, then it has a cushion again.
+- The pad (`haptics_sound.c`): body low-passed at 220 Hz (fourth order: also
+  what keeps the 3 kHz Bluetooth rate clean), texture high-passed at 350 Hz,
+  followed (5 ms up, 70 ms down) and played as noise low-passed at 140 Hz at
+  that loudness. Summed with the rumble's waveform and soft-clipped as one,
+  at the setting's strength; silent while rumble is muted (the overlay, the
+  window in the background).
+
+A pad with the sound on keeps the feed wanted. Over Bluetooth its thread
+reads the feed in step whenever the game makes any sound and sends reports
+only while a block has something to play (the 300 ms idle stop as before);
+over USB the sound card's callback does the same at 48 kHz.
+`RECOMP_TRACE=input_diag` prints once a second the body's level, the
+texture's, the loudest sample added and the feed's silent frames and
+restarts.
+
+Tried on the same machine and pad on 2026-12-12: the stream ran through
+races with the engine, the road and crashes in it (`input_diag`: the body
+around -35 dBFS, the loudest sample added about 0.5), no silent frames.
+Not tried: USB, 5.1 output (the sides come from the speaker each send lands
+on), a title other than Burnout 3.
+
+`tests/input_haptics` checks the waveforms, the report (the CRCs against
+zlib's) and the game's sound on the coils; `tests/input_haptics_stream` the
+Bluetooth stream with its reports caught (rate, layout, counters, the stop, a
+level nobody renews, the close, a pad that takes nothing, the game's sound
+with no rumble); `tests/apu_haptic` the APU's part and the feed (sides,
+gains, a reader's start, gaps and restarts).
 
 ## Touch controls (Android)
 

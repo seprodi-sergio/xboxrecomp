@@ -272,6 +272,8 @@ void xbox_InputSetRumbleGate(unsigned off, unsigned on)
 
 static int rumble_muted(void) { return g_blocked || g_background || g_shutdown; }
 
+int xbox_InputRumbleMuted(void) { return rumble_muted(); }
+
 static WORD rumble_word(double level)
 {
     level = level * 65535.0 + 0.5;

@@ -18,6 +18,7 @@ add_library(xbox_apu STATIC
     apu_bus.c
     apu_limit.c
     apu_level.c
+    apu_haptic.c
     apu_gp.c
     apu_dsp56k.c
     apu_oracle_cap.c

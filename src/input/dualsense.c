@@ -4,11 +4,15 @@
 #include "dualsense.h"
 #include "dualsense_report.h"
 #include "haptics_synth.h"
-#include "input_backend.h"          /* XBOX_RUMBLE_EFFECT_MS */
+#include "haptics_sound.h"
+#include "haptic_feed.h"
+#include "input_backend.h"          /* XBOX_RUMBLE_EFFECT_MS, xbox_InputRumbleMuted */
+#include "input_map.h"              /* xbox_InputHapticsSound */
 #include "recomp_env.h"
 #include "../platform/xr_log.h"     /* the print gate (also force-included) */
 
 #include <ctype.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,6 +33,13 @@ struct xbox_ds5 {
     /* The stream's own (the thread's, or the audio callback's). */
     xbox_haptics_synth synth;
     unsigned     fed[2];            /* the levels the synth was given last */
+    /* The game's sound (haptics_sound.h), the stream's own too. */
+    xbox_haptics_sound sound;
+    haptic_feed_reader reader;
+    int          decim;             /* feed frames a coil frame; 0: no sound here */
+    int          want;              /* this pad holds a want on the feed */
+    int          diag;              /* USB: RECOMP_LOG_DIAG (the callback's) */
+    Uint32       stats_at;          /* the last diagnostics line */
     char         name[96];          /* the pad, for the log */
     /* Tests: the reports' way out in place of the device. */
     int        (*test_write)(void *ctx, const unsigned char *r, size_t n);
@@ -77,6 +88,77 @@ const char *xbox_Ds5Link(const xbox_ds5 *h)
     return h && h->usb ? "USB" : "Bluetooth";
 }
 
+/* ── the game's sound ──────────────────────────────────────────────────── */
+
+/* Feed frames read at once: a Bluetooth report's (32 x 16), a USB block's. */
+#define DS5_FEED_BLOCK 512
+
+/* The game's sound for the next block: its strength now (the setting; 0
+ * while rumble is muted). The feed is wanted while the setting is above 0,
+ * so the APU sums it only then. The stream's thread. */
+static double sound_gain(xbox_ds5 *h)
+{
+    double g = h->decim ? xbox_InputHapticsSound() : 0.0;
+    int want = g > 0.0;
+
+    if (want != h->want) {
+        haptic_feed_want(want ? 1 : -1);
+        h->want = want;
+        h->reader.primed = 0;
+    }
+    return want && !xbox_InputRumbleMuted() ? g : 0.0;
+}
+
+static void sound_release(xbox_ds5 *h)
+{
+    if (h->want) {
+        haptic_feed_want(-1);
+        h->want = 0;
+    }
+}
+
+/* One block of the coils, n frames at the stream's rate, left and right
+ * interleaved: the rumble's waveform and, at gain, the game's sound (its
+ * frames read from the feed), clipped as one. Returns 1 when the block has
+ * something to play. */
+static int render_block(xbox_ds5 *h, float *out, int n, double gain)
+{
+    float in[DS5_FEED_BLOCK][HAPTIC_FEED_CH], snd[2 * DS5_FEED_BLOCK];
+    int synth = !xbox_HapticsIdle(&h->synth), m = n * h->decim;
+    double peak = 0.0;
+
+    if (gain <= 0.0 || m > DS5_FEED_BLOCK) {
+        xbox_HapticsRender(&h->synth, out, n);
+        return synth;
+    }
+    xbox_HapticsRenderRaw(&h->synth, out, n);
+    haptic_feed_read(&h->reader, in, m);
+    memset(snd, 0, sizeof(float) * 2 * (size_t)n);
+    xbox_HapticsSoundProcess(&h->sound, (const float (*)[4])in, m, snd, gain);
+    for (int i = 0; i < 2 * n; i++) {
+        double a = fabs(snd[i]);
+        if (a > peak)
+            peak = a;
+        out[i] = (float)xbox_HapticsSoftClip((double)out[i] + snd[i]);
+    }
+    return synth || peak >= DS5_SOUND_QUIET;
+}
+
+/* RECOMP_LOG_DIAG: once a second while the sound plays, what it is made of. */
+static void sound_stats(xbox_ds5 *h, int diag)
+{
+    double body, tex, peak;
+    Uint32 now = SDL_GetTicks();
+
+    if (!diag || !h->want || now - h->stats_at < 1000)
+        return;
+    h->stats_at = now;
+    xbox_HapticsSoundStats(&h->sound, &body, &tex, &peak);
+    fprintf(stderr, "  [HAPTICS] %s: sound body %.0f dB, texture %.0f dB, out %.2f; "
+            "feed short %u, restarts %u\n",
+            h->name, body, tex, peak, (unsigned)h->reader.under, (unsigned)h->reader.resync);
+}
+
 /* ── Bluetooth: report 0x32 every 32/3000 s ────────────────────────────── */
 
 static int SDLCALL bt_thread(void *arg)
@@ -89,84 +171,122 @@ static int SDLCALL bt_thread(void *arg)
     uint8_t r[XBOX_DS5_BT_HAPTICS_SIZE];
     xbox_ds5_counters ctr = { 0, 0 };
     double next = 0.0;
-    int streaming = 0, quiet = 0, tail = 0, fails = 0, dead = 0;
+    /* ticking: the 32/3000 s grid runs (blocks are made); streaming: they
+     * are sent. The grid runs without sending while the game's sound may
+     * start a stream: its frames are read in step, and a block with
+     * something in it starts one. */
+    int ticking = 0, streaming = 0, quiet = 0, tail = 0, fails = 0, dead = 0;
     unsigned long sent = 0, late = 0;
-    Uint32 quiet_since = 0;
+    Uint32 quiet_since = 0, still_since = 0;
+    uint64_t seen = 0;
 
     SDL_SetThreadPriority(SDL_THREAD_PRIORITY_HIGH);
     for (;;) {
-        int quit = SDL_AtomicGet(&h->quit);
+        int quit = SDL_AtomicGet(&h->quit), audible;
         unsigned hv, lt;
+        double sg;
 
         current(h, &hv, &lt);
         if (quit || dead)
             hv = lt = 0;
         feed(h, hv, lt);
+        sg = quit || dead ? 0.0 : sound_gain(h);
 
-        if (!streaming) {
+        if (!ticking) {
+            int moving = 0;
             if (quit)
                 break;
-            if (dead || !(hv | lt)) {
-                /* Nothing to play: wait for a level (or the end). */
+            if (sg > 0.0) {
+                uint64_t w = haptic_feed_position();
+                moving = w != seen;
+                seen = w;
+            }
+            if (dead || (!(hv | lt) && !moving)) {
+                /* Nothing to play: wait for a level (or the end); with the
+                 * game's sound on, look at the feed again before long. */
                 SDL_AtomicSet(&h->waiting, 1);
                 current(h, &hv, &lt);
                 if (dead || (!(hv | lt) && !SDL_AtomicGet(&h->quit)))
-                    SDL_SemWaitTimeout(h->wake, 100);
+                    SDL_SemWaitTimeout(h->wake, sg > 0.0 ? DS5_LISTEN_MS : 100);
                 SDL_AtomicSet(&h->waiting, 0);
                 continue;
             }
+            ticking = 1;
+            still_since = SDL_GetTicks();
+            h->reader.primed = 0;       /* from a short way behind the writer */
+            next = (double)SDL_GetPerformanceCounter();
+        }
+
+        audible = render_block(h, frames, XBOX_DS5_BT_HAPTICS_FRAMES, sg);
+        if (!streaming && audible && !quit) {
             streaming = 1;
             quiet = tail = 0;
-            next = (double)SDL_GetPerformanceCounter();
             if (diag)
                 fprintf(stderr, "  [HAPTICS] %s: stream on\n", h->name);
         }
-
-        xbox_HapticsRender(&h->synth, frames, XBOX_DS5_BT_HAPTICS_FRAMES);
-        xbox_Ds5BtHapticsReport(r, frames, &ctr);
-        /* Windows pads a write to the longest output report (547 bytes over
-         * Bluetooth) and answers with that length: only < 0 is a failure. */
-        if ((h->test_write ? h->test_write(h->test_ctx, r, sizeof r)
-                           : SDL_hid_write(h->dev, r, sizeof r)) < 0) {
-            if (++fails == DS5_WRITE_FAILS) {
-                const char *e = SDL_GetError();
-                XR_NOTICE("[INPUT] %s: HD haptics stopped, the controller takes no more reports%s%s%s\n",
-                          h->name, *e ? " (" : "", e, *e ? ")" : "");
-                dead = 1;
-                streaming = 0;
-                continue;
+        if (streaming) {
+            xbox_Ds5BtHapticsReport(r, frames, &ctr);
+            /* Windows pads a write to the longest output report (547 bytes
+             * over Bluetooth) and answers with that length: only < 0 is a
+             * failure. */
+            if ((h->test_write ? h->test_write(h->test_ctx, r, sizeof r)
+                               : SDL_hid_write(h->dev, r, sizeof r)) < 0) {
+                if (++fails == DS5_WRITE_FAILS) {
+                    const char *e = SDL_GetError();
+                    XR_NOTICE("[INPUT] %s: HD haptics stopped, the controller takes no more reports%s%s%s\n",
+                              h->name, *e ? " (" : "", e, *e ? ")" : "");
+                    dead = 1;
+                    streaming = ticking = 0;
+                    sound_release(h);
+                    continue;
+                }
+            } else {
+                fails = 0;
+                sent++;
             }
-        } else {
-            fails = 0;
-            sent++;
+
+            /* The end of a stream: silent for DS5_IDLE_MS (the silent
+             * reports sent meanwhile leave the pad's own buffer silent). At
+             * the end of all, the fall plays out first, DS5_END_REPORTS at
+             * most. */
+            if (quit) {
+                if (!audible || ++tail >= DS5_END_REPORTS) {
+                    streaming = ticking = 0;
+                    continue;
+                }
+            } else if (!audible) {
+                if (!quiet) {
+                    quiet = 1;
+                    quiet_since = SDL_GetTicks();
+                }
+                if (SDL_GetTicks() - quiet_since >= DS5_IDLE_MS) {
+                    streaming = 0;
+                    if (diag)
+                        fprintf(stderr, "  [HAPTICS] %s: stream off (%lu reports, %lu late)\n",
+                                h->name, sent, late);
+                }
+            } else {
+                quiet = 0;
+            }
         }
-
-        /* The end of a stream: silent for DS5_IDLE_MS (the silent reports
-         * sent meanwhile leave the pad's own buffer silent). At the end of
-         * all, the fall plays out first, DS5_END_REPORTS at most. */
-        if (quit) {
-            if (xbox_HapticsIdle(&h->synth) || ++tail >= DS5_END_REPORTS) {
-                streaming = 0;
+        if (!streaming) {
+            /* Not sending: the grid runs on only while the game's sound may
+             * start a stream, that is while it is on and the feed moves
+             * (a game whose sound stopped is looked at again later). */
+            uint64_t w = haptic_feed_position();
+            if (w != seen) {
+                seen = w;
+                still_since = SDL_GetTicks();
+            }
+            if (quit || sg <= 0.0 || SDL_GetTicks() - still_since > 4 * DS5_LISTEN_MS) {
+                ticking = 0;
                 continue;
             }
-        } else if (xbox_HapticsIdle(&h->synth)) {
-            if (!quiet) {
-                quiet = 1;
-                quiet_since = SDL_GetTicks();
-            }
-            if (SDL_GetTicks() - quiet_since >= DS5_IDLE_MS) {
-                streaming = 0;
-                if (diag)
-                    fprintf(stderr, "  [HAPTICS] %s: stream off (%lu reports, %lu late)\n",
-                            h->name, sent, late);
-                continue;
-            }
-        } else {
-            quiet = 0;
         }
+        sound_stats(h, diag);
 
-        /* The next report's time, on the grid from the first: the average
-         * stays 93.75 a second whatever SDL_Delay rounds to. A report more
+        /* The next block's time, on the grid from the first: the average
+         * stays 93.75 a second whatever SDL_Delay rounds to. A block more
          * than two periods late (a write that stalled) starts the grid
          * again: the time lost is dropped, not caught up in a burst. */
         next += period;
@@ -182,6 +302,7 @@ static int SDLCALL bt_thread(void *arg)
             }
         }
     }
+    sound_release(h);
     return 0;
 }
 
@@ -194,6 +315,8 @@ static int bt_start(xbox_ds5 *h, char *why, size_t n)
         return 0;
     }
     xbox_HapticsInit(&h->synth, XBOX_DS5_BT_HAPTICS_RATE, &h->params);
+    h->decim = HAPTIC_FEED_RATE / XBOX_DS5_BT_HAPTICS_RATE;
+    xbox_HapticsSoundInit(&h->sound, HAPTIC_FEED_RATE, h->decim);
     h->thread = SDL_CreateThread(bt_thread, "ds5-haptics", h);
     if (!h->thread) {
         snprintf(why, n, "SDL_CreateThread: %s", SDL_GetError());
@@ -239,21 +362,24 @@ static void SDLCALL usb_callback(void *ud, Uint8 *stream, int len)
     float *out = (float *)stream, buf[2 * DS5_USB_FRAMES];
     int ch = h->channels, frames = len / (int)(sizeof(float) * (size_t)ch);
     unsigned hv, lt;
+    double sg;
 
     memset(stream, 0, (size_t)len);
     current(h, &hv, &lt);
     feed(h, hv, lt);
-    if (!(hv | lt) && xbox_HapticsIdle(&h->synth))
+    sg = sound_gain(h);
+    if (!(hv | lt) && xbox_HapticsIdle(&h->synth) && sg <= 0.0)
         return;
     while (frames > 0) {
         int k = frames < DS5_USB_FRAMES ? frames : DS5_USB_FRAMES;
-        xbox_HapticsRender(&h->synth, buf, k);
+        render_block(h, buf, k, sg);
         for (int i = 0; i < k; i++, out += ch) {
             out[2] = buf[2 * i];        /* left coil */
             out[3] = buf[2 * i + 1];    /* right coil */
         }
         frames -= k;
     }
+    sound_stats(h, h->diag);
 }
 
 /* A sound card that is a DualSense (or a DualShock 4: the same name on
@@ -335,6 +461,17 @@ static int usb_open(xbox_ds5 *h, char *why, size_t n)
     }
     h->channels = have.channels >= 4 ? have.channels : 4;
     xbox_HapticsInit(&h->synth, have.freq > 0 ? have.freq : DS5_USB_RATE, &h->params);
+    /* The game's sound at the card's rate when that is the feed's or a
+     * whole part of it (a USB block is at most DS5_FEED_BLOCK feed frames). */
+    if (have.freq > 0 && HAPTIC_FEED_RATE % have.freq == 0
+            && DS5_USB_FRAMES * (HAPTIC_FEED_RATE / have.freq) <= DS5_FEED_BLOCK) {
+        h->decim = HAPTIC_FEED_RATE / have.freq;
+        xbox_HapticsSoundInit(&h->sound, HAPTIC_FEED_RATE, h->decim);
+    } else {
+        XR_NOTICE("[INPUT] %s: the game's sounds are not played on the coils at %d Hz\n",
+                  h->name, have.freq);
+    }
+    h->diag = recomp_env(RENV_INPUT_DIAG) != NULL;
     snprintf(h->name + strlen(h->name), sizeof h->name - strlen(h->name), " (sound card \"%.40s\")", card);
     SDL_PauseAudioDevice(h->audio, 0);
     return 1;
@@ -426,5 +563,6 @@ void xbox_Ds5Close(xbox_ds5 *h)
         SDL_DestroySemaphore(h->wake);
     if (h->audio)
         SDL_CloseAudioDevice(h->audio);
+    sound_release(h);               /* the thread's or the callback's, now theirs no more */
     free(h);
 }

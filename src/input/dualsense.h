@@ -10,8 +10,12 @@
  * own imitation of two motors ("disable audio haptics").
  *
  * The waveform is haptics_synth.h's, from the levels input_core.c works out
- * (the rumble curve, the strength, the release). How it reaches the coils
- * depends on the link:
+ * (the rumble curve, the strength, the release), and with it, while
+ * input.haptics_sound is above 0, the game's own sound as the coils play it
+ * (haptics_sound.h, from haptic_feed.h: the engine, the tyres, the boost,
+ * impacts, as the title's port weighted the mixer's buses), at that
+ * strength, silent while rumble is muted. The two are summed and soft
+ * clipped as one. How it reaches the coils depends on the link:
  *
  *   Bluetooth  report 0x32 (dualsense_report.h), 32 frames at 3 kHz, every
  *              32/3000 s from a thread of its own, on a second HID handle
@@ -59,6 +63,11 @@ typedef struct xbox_ds5 xbox_ds5;
 /* USB: the sound card's rate and the audio callback's frames. */
 #define DS5_USB_RATE       48000
 #define DS5_USB_FRAMES     256
+/* The game's sound: under this (half an 8-bit step) a block is silent; the
+ * Bluetooth stream looks at the feed this often while nothing plays and the
+ * game makes no sound. */
+#define DS5_SOUND_QUIET    (1.0 / 254.0)
+#define DS5_LISTEN_MS      20
 
 /* HD haptics on an open controller: NULL when this pad cannot have them, with
  * the reason in why (for the log). Window thread. */

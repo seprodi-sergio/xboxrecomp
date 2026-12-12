@@ -6,6 +6,7 @@
  * the follower's times, the thump's gap.
  */
 #include "haptics_synth.h"
+#include "haptics_sound.h"
 #include "dualsense_report.h"
 
 #include <math.h>
@@ -358,6 +359,104 @@ static void test_report(void)
     CHECK(xbox_Ds5Sample8(0.5f) == -xbox_Ds5Sample8(-0.5f), "not symmetric");
 }
 
+
+/* ── the game's sound on the coils (haptics_sound.h) ── */
+
+#define FEED_RATE 48000
+#define DECIM_BT  16          /* 48 kHz feed, 3 kHz coils */
+static float g_in[FEED_RATE][4];
+
+/* One second of a sine of hz at amp on feed channel ch, the others silent. */
+static void sine_in(int ch, double hz, double amp)
+{
+    memset(g_in, 0, sizeof g_in);
+    for (int i = 0; i < FEED_RATE; i++)
+        g_in[i][ch] = (float)(amp * sin(2.0 * 3.14159265358979323846 * hz * i / FEED_RATE));
+}
+
+/* That second through a fresh processor into g_buf (cleared), in blocks of a
+ * Bluetooth report's 512 feed frames; the coil frames made. */
+static int sound_run(int decim, double gain)
+{
+    xbox_haptics_sound hs;
+    int out = 0;
+
+    xbox_HapticsSoundInit(&hs, FEED_RATE, decim);
+    memset(g_buf, 0, sizeof g_buf);
+    for (int i = 0; i + 512 <= FEED_RATE; i += 512) {
+        xbox_HapticsSoundProcess(&hs, (const float (*)[4])&g_in[i], 512, &g_buf[2 * out], gain);
+        out += 512 / decim;
+    }
+    return out;
+}
+
+static void test_sound(void)
+{
+    xbox_haptics_sound hs;
+    int n = sound_run(DECIM_BT, 1.0), half;
+    double body_db, tex_db, op, r60, r2k, buzz, quiet;
+
+    half = n / 2;
+    /* Silence in, nothing added: what was there stays. */
+    memset(g_in, 0, sizeof g_in);
+    CHECK(n == 93 * 32 && peak(g_buf, 0, n, 0) == 0.0 && peak(g_buf, 0, n, 1) == 0.0,
+          "silence made %d frames, peak %g", n, peak(g_buf, 0, n, 0));
+    xbox_HapticsSoundInit(&hs, FEED_RATE, DECIM_BT);
+    for (int i = 0; i < 64; i++)
+        g_buf[i] = 0.25f;
+    xbox_HapticsSoundProcess(&hs, (const float (*)[4])g_in, 512, g_buf, 1.0);
+    CHECK(g_buf[0] == 0.25f && g_buf[63] == 0.25f, "the output was not added to");
+
+    /* Body: an engine's 60 Hz passes as it is (the low-pass at 220 Hz), on
+     * its own side, at SOUND_BODY_GAIN; 2 kHz does not. */
+    sine_in(0, 60.0, 0.1);
+    n = sound_run(DECIM_BT, 1.0);
+    r60 = rms(g_buf, half, n - half, 0);
+    CHECK(fabs(r60 - SOUND_BODY_GAIN * 0.1 / sqrt(2.0)) < 0.02 * SOUND_BODY_GAIN * 0.1,
+          "60 Hz body: rms %.4f", r60);
+    CHECK(rms(g_buf, half, n - half, 1) < 1e-6, "the left's body reached the right");
+    sine_in(1, 2000.0, 0.1);
+    n = sound_run(DECIM_BT, 1.0);
+    r2k = rms(g_buf, half, n - half, 1);
+    CHECK(r2k < 0.002 * r60, "2 kHz body passed: rms %.5f", r2k);
+    /* The gain is a plain scale. */
+    sine_in(0, 60.0, 0.1);
+    n = sound_run(DECIM_BT, 2.0);
+    CHECK(fabs(rms(g_buf, half, n - half, 0) - 2.0 * r60) < 1e-3 * r60, "gain 2 is not twice");
+    /* USB: the same body at 48 kHz, every feed frame a coil frame. */
+    n = sound_run(1, 1.0);
+    CHECK(n == 93 * 512 && fabs(rms(g_buf, n / 2, n / 2, 0) - r60) < 0.02 * r60,
+          "USB body: %d frames, rms %.4f", n, rms(g_buf, n / 2, n / 2, 0));
+
+    /* Texture: a squeal's loudness as a low buzz on its side; a low tone on
+     * the texture channels is not one (the high-pass at 350 Hz). */
+    sine_in(2, 3000.0, 0.2);
+    n = sound_run(DECIM_BT, 1.0);
+    buzz = rms(g_buf, half, n - half, 0);
+    CHECK(buzz > SOUND_TEXTURE_GAIN * 0.4 * 0.2 * 0.55 && buzz < SOUND_TEXTURE_GAIN * 0.4 * 0.2 * 1.05,
+          "3 kHz texture: buzz rms %.4f", buzz);
+    CHECK(rms(g_buf, half, n - half, 1) < 1e-6, "the texture crossed sides");
+    CHECK(crossings(g_buf, half, n - half, 0) < 2 * 260 * (n - half) / (FEED_RATE / DECIM_BT),
+          "the buzz is not low: %d crossings", crossings(g_buf, half, n - half, 0));
+    sine_in(3, 60.0, 0.2);
+    n = sound_run(DECIM_BT, 1.0);
+    quiet = rms(g_buf, half, n - half, 1);
+    CHECK(quiet < 0.1 * buzz, "60 Hz on the texture made a buzz: rms %.4f", quiet);
+
+    /* The statistics: the body's RMS and the texture's loudest, before the
+     * gains, then afresh. */
+    xbox_HapticsSoundInit(&hs, FEED_RATE, DECIM_BT);
+    sine_in(0, 60.0, 0.5);
+    for (int i = 0; i < FEED_RATE; i += 512)
+        xbox_HapticsSoundProcess(&hs, (const float (*)[4])&g_in[i], 512, g_buf, 1.0);
+    xbox_HapticsSoundStats(&hs, &body_db, &tex_db, &op);
+    /* Two sides, one of them silent: the mean square is half the sine's. */
+    CHECK(fabs(body_db - 20.0 * log10(0.5 / sqrt(2.0)) + 3.01) < 0.5, "body %.2f dB", body_db);
+    CHECK(tex_db < -150.0 && op > 0.5 * SOUND_BODY_GAIN * 0.5, "texture %.1f dB, out %.3f", tex_db, op);
+    xbox_HapticsSoundStats(&hs, &body_db, &tex_db, &op);
+    CHECK(body_db < -150.0 && op == 0.0, "the statistics did not start over");
+}
+
 int main(void)
 {
     test_silence();
@@ -368,6 +467,7 @@ int main(void)
     test_punch();
     test_tune();
     test_report();
+    test_sound();
     printf("input_haptics: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

@@ -11,9 +11,13 @@
 #define SDL_MAIN_HANDLED
 #include "dualsense.h"
 #include "dualsense_report.h"
+#include "haptic_feed.h"
+#include "haptics_sound.h"
 #include "input_backend.h"
+#include "input_map.h"
 
 #include <SDL.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -110,6 +114,52 @@ static void check_reports(void)
     SDL_UnlockMutex(g_lock);
     CHECK(!bad, "%d reports badly formed", bad);
     CHECK(!gaps, "%d reports not counted on by one", gaps);
+}
+
+/* The APU's part (apu_haptic.c), at the wall clock's pace: an engine's
+ * 50 Hz on the left body channel at g_feed_amp / 1000, in blocks of 480
+ * frames as an audio callback would ask for them. ENGINE_AMP: the amplitude
+ * that plays at 0.4 on the coil. */
+static SDL_atomic_t g_feed_run, g_feed_amp;
+#define ENGINE_AMP ((int)(1000.0 * 0.4 / SOUND_BODY_GAIN))
+
+static int SDLCALL feed_thread(void *arg)
+{
+    static float blk[480][HAPTIC_FEED_CH];
+    const double freq = (double)SDL_GetPerformanceFrequency();
+    const Uint64 t0 = SDL_GetPerformanceCounter();
+    double ph = 0.0;
+    uint64_t written = 0;
+
+    (void)arg;
+    while (SDL_AtomicGet(&g_feed_run)) {
+        uint64_t due = (uint64_t)((double)(SDL_GetPerformanceCounter() - t0) / freq * HAPTIC_FEED_RATE);
+        while (written <= due) {
+            double amp = SDL_AtomicGet(&g_feed_amp) / 1000.0;
+            memset(blk, 0, sizeof blk);
+            for (int i = 0; i < 480; i++) {
+                blk[i][0] = (float)(amp * sin(ph));
+                ph += 2.0 * 3.14159265358979323846 * 50.0 / HAPTIC_FEED_RATE;
+            }
+            haptic_feed_write((const float (*)[HAPTIC_FEED_CH])blk, 480);
+            written += 480;
+        }
+        SDL_Delay(5);
+    }
+    return 0;
+}
+
+/* Reports from ms on that are loud on the left (an s8 peak over 30) and
+ * silent on the right. */
+static int left_only(Uint32 ms)
+{
+    int c = 0;
+    SDL_LockMutex(g_lock);
+    for (int i = 0; i < g_n; i++)
+        if ((Sint32)(g_rec[i].ms - ms) >= 0 && peak_of(&g_rec[i], 0) > 30 && peak_of(&g_rec[i], 1) == 0)
+            c++;
+    SDL_UnlockMutex(g_lock);
+    return c;
 }
 
 int main(void)
@@ -213,6 +263,56 @@ int main(void)
         xbox_Ds5Close(h);
         CHECK(SDL_GetTicks() - t0 < 300, "closing a given-up stream took %u ms",
               (unsigned)(SDL_GetTicks() - t0));
+    }
+
+    /* 7. The game's sound (haptic_feed.h), no rumble at all: the stream
+     *    wants the feed while the setting is on, starts when what it reads
+     *    has something to play, plays it on its side, stops when the game
+     *    falls silent; at 0 the want goes and nothing plays. */
+    SDL_LockMutex(g_lock);
+    g_fail_writes = 0;
+    g_n = 0;
+    SDL_UnlockMutex(g_lock);
+    xbox_InputSetHapticsSound(1.0);
+    h = xbox_Ds5OpenTest(catch_report, NULL);
+    CHECK(h != NULL, "no third test stream");
+    if (h) {
+        SDL_Thread *ft;
+        SDL_Delay(100);
+        CHECK(haptic_feed_wanted(), "the stream does not want the feed");
+        CHECK(count() == 0, "%d reports before the game made a sound", count());
+        SDL_AtomicSet(&g_feed_amp, ENGINE_AMP);
+        SDL_AtomicSet(&g_feed_run, 1);
+        ft = SDL_CreateThread(feed_thread, "feed", NULL);
+        t0 = SDL_GetTicks();
+        SDL_Delay(1000);
+        n0 = since(t0 + 200);
+        CHECK(n0 >= 60 && n0 <= 80, "%d reports in the sound's last 800 ms, want about 75", n0);
+        CHECK(left_only(t0 + 200) > n0 * 3 / 4, "only %d of %d reports play the left alone",
+              left_only(t0 + 200), n0);
+        /* Silence: the filters' tail, DS5_IDLE_MS, then nothing. */
+        SDL_AtomicSet(&g_feed_amp, 0);
+        t1 = SDL_GetTicks();
+        SDL_Delay(1000);
+        CHECK(since(t1 + 700) == 0, "%d reports 700 ms into the game's silence", since(t1 + 700));
+        check_reports();
+        /* The setting at 0: the want goes, a sound plays nothing. */
+        xbox_InputSetHapticsSound(0.0);
+        SDL_Delay(150);
+        CHECK(!haptic_feed_wanted(), "the feed still wanted at 0");
+        SDL_AtomicSet(&g_feed_amp, ENGINE_AMP);
+        t0 = SDL_GetTicks();
+        SDL_Delay(400);
+        CHECK(since(t0) == 0, "%d reports with the game's sound at 0", since(t0));
+        /* Back on: it plays again; closed: the want is given back. */
+        xbox_InputSetHapticsSound(1.0);
+        t0 = SDL_GetTicks();
+        SDL_Delay(500);
+        CHECK(left_only(t0) > 20, "only %d reports once the sound was back on", left_only(t0));
+        xbox_Ds5Close(h);
+        CHECK(!haptic_feed_wanted(), "the feed still wanted after the close");
+        SDL_AtomicSet(&g_feed_run, 0);
+        SDL_WaitThread(ft, NULL);
     }
 
     printf("input_haptics_stream: %d checks, %d failed\n", g_checks, g_fail);

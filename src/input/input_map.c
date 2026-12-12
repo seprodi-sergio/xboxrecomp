@@ -185,6 +185,35 @@ int xbox_InputHaptics(void)
 
 unsigned xbox_InputHapticsGeneration(void) { return s_haptics_gen; }
 
+/* -1 until set: its variable then (as s_haptics). */
+static volatile double s_haptics_sound = -1.0;
+
+static double env_strength(recomp_env_id id, double def)
+{
+    const char *v = recomp_env(id);
+    char *end;
+    double d;
+
+    if (!v || !*v)
+        return def;
+    d = strtod(v, &end);
+    return end != v && d >= 0.0 ? (d > 2.0 ? 2.0 : d) : def;
+}
+
+void xbox_InputSetHapticsSound(double v)
+{
+    s_haptics_sound = v > 0.0 ? (v < 2.0 ? v : 2.0) : 0.0;
+}
+
+double xbox_InputHapticsSound(void)
+{
+    if (s_haptics_sound < 0.0)
+        s_haptics_sound = env_strength(RENV_INPUT_HAPTICS_SOUND, 1.0);
+    return s_haptics_sound;
+}
+
+
+
 void xbox_InputMirrorFaceXInput(XBOX_HOST_XINPUT_GAMEPAD *pad)
 {
     uint16_t b = pad->wButtons, o = (uint16_t)(b & ~(XBOX_XI_A | XBOX_XI_B | XBOX_XI_X | XBOX_XI_Y));

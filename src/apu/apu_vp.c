@@ -41,9 +41,12 @@ static void mix_trace_on_off(MCPXAPUState *d, unsigned v, int on);
  * study on, the guest return addresses of who turned it on. */
 #include "apu_bus.h"
 #include "apu_level.h"
+#include "apu_haptic.h"
+#include "haptic_feed.h"
 #include "apu.h"
 static struct apu_bus_rt *s_bus_rt;
 static int s_bus_audition;              /* this frame: an audition clip loops */
+static int s_hap_on;                    /* this frame feeds a pad's haptics (apu_haptic.h) */
 static unsigned s_von_serial[MCPX_HW_MAX_VOICES];
 /* A title VOICE_OFF still to be seen by the VP: 1 + the voice's VOICE_ON
  * serial at the off, 0 once checked or turned on again (voice_off_sticky). */
@@ -345,7 +348,8 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
         if (!locked) voice_lock_held(d, (uint16_t)selected_handle, false);
         if (selected_handle < MCPX_HW_MAX_VOICES) {
             s_von_serial[selected_handle]++;
-            if ((s_mix_on || apu_bus_enabled() || apu_level_active()) && s_mix_tag_fn)
+            if ((s_mix_on || apu_bus_enabled() || apu_level_active() || haptic_feed_wanted())
+                    && s_mix_tag_fn)
                 s_von_nstack[selected_handle] =
                     (uint8_t)s_mix_tag_fn(s_von_stack[selected_handle], 16);
             else
@@ -2112,6 +2116,8 @@ static void voice_process(MCPXAPUState *d,
             fc.pa = (uint32_t)get_data_ptr(d->regs[NV_PAPU_VPSGEADDR], 0xFFFFFFFF, fc.ba);
         }
         bus = apu_bus_voice_bus(v, s_von_serial[v], fc.pa, bus_fill, &fc);
+        if (s_hap_on)
+            apu_haptic_voice(bus, (const float (*)[2])samples, channels, bin, gs);
         if (s_bus_audition) {
             /* An audition clip loops (apu_bus.h): the live voices run on,
              * unheard, and the clip's are mixed in their place. */
@@ -2123,7 +2129,8 @@ static void voice_process(MCPXAPUState *d,
         } else
         apu_bus_mix_voice(s_bus_rt, bus, mixbins, (const float (*)[2])samples,
                           channels, bin, gs);
-    } else
+    } else {
+    float gs[8];
     for (int b = 0; b < 8; b++) {
         float g = ea_value;
         float hr;
@@ -2133,9 +2140,24 @@ static void voice_process(MCPXAPUState *d,
             hr = (float)(1 << d->vp.submix_headroom[bin[b]]);
         }
         g *= attenuate(vol[b]) / hr;
+        gs[b] = g;
         for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
             mixbins[bin[b]][i] += g * samples[i][b % channels];
         }
+    }
+    /* A pad's haptics want the game's sound (apu_haptic.h): the voice's
+     * bus, from the mixer's classifier even with the mixer off. The sums
+     * above are untouched. */
+    if (s_hap_on) {
+        struct bus_fill_ctx fc = { d, v, bin, 0, 0 };
+        if (!voice_get_mask(d, v, NV_PAVS_VOICE_CFG_FMT, NV_PAVS_VOICE_CFG_FMT_DATA_TYPE)) {
+            fc.ba = voice_get_mask(d, v, NV_PAVS_VOICE_CUR_PSL_START,
+                                   NV_PAVS_VOICE_CUR_PSL_START_BA);
+            fc.pa = (uint32_t)get_data_ptr(d->regs[NV_PAPU_VPSGEADDR], 0xFFFFFFFF, fc.ba);
+        }
+        apu_haptic_voice(apu_bus_voice_bus(v, s_von_serial[v], fc.pa, bus_fill, &fc),
+                         (const float (*)[2])samples, channels, bin, gs);
+    }
     }
 
     /* RECOMP_ORACLE_CAP (apu_oracle_cap.c): a voice playing 32-bit
@@ -2286,6 +2308,18 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
         s_bus_rt = NULL;
         s_bus_audition = 0;
     }
+    /* A pad's haptics on the game's sound (apu_haptic.h): one branch while
+     * none wants it. The speakers of the bins looked at again now and then:
+     * a title's GP image, once wired, has its own (apu_gp_bin_speaker). */
+    if (haptic_feed_wanted()) {
+        static int8_t hmap[32];
+        static unsigned hmap_age;
+        if (!(hmap_age++ & 255))
+            mcpx_apu_speaker_map_get(hmap);
+        s_hap_on = apu_haptic_frame_begin(hmap);
+    } else {
+        s_hap_on = 0;
+    }
 
     for (int list = 0; list < 3; list++) {
         hwaddr top, current, next;
@@ -2328,6 +2362,8 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
             apu_bus_audition_mix(s_bus_rt, mixbins);
         apu_bus_frame_end(s_bus_rt, mixbins);
     }
+    if (s_hap_on)
+        apu_haptic_frame_end();
     if (s_mix_on > 0 && s_rec_state > 0)
         mix_rec_frame((const float (*)[NUM_SAMPLES_PER_FRAME])mixbins);
 
